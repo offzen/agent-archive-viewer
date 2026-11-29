@@ -471,15 +471,43 @@
     `;
   }
 
-  function buildZeroHitDiagHtml({ sourceId = '__all__', engines = [] } = {}) {
+  const NON_LOCAL_INDEX_SOURCES = new Set(['t3', 'dsh']);
+
+  function syncRuntimeFallbackState({ indexFallback = false, degradedReason = '', recoveredIndexed = false } = {}) {
+    const li = state.health?.localIndex;
+    if (indexFallback) {
+      if (li) {
+        const wasAvailable = Boolean(li.available);
+        state.health.localIndex = {
+          ...li,
+          enabled: true,
+          available: false,
+          degradedReason: degradedReason || li.degradedReason || 'SQLite local index fallback',
+        };
+        updateHealthBadge(state.health);
+        if (wasAvailable || (degradedReason && degradedReason !== li.degradedReason)) {
+          refreshHealth().catch(() => {});
+        }
+      } else {
+        refreshHealth().catch(() => {});
+      }
+    } else if (recoveredIndexed && li?.enabled && !li.available) {
+      refreshHealth().catch(() => {});
+    }
+  }
+
+  function buildZeroHitDiagHtml({ sourceId = '__all__', engines = [], indexFallback = false, unsupportedSources = [] } = {}) {
     if (!state.q) return '';
     const hints = [];
+    if (unsupportedSources.length > 0) {
+      hints.push(t('diagRegexUnsupported', { sources: unsupportedSources.join(', ') }));
+    }
     const li = state.health?.localIndex;
-    const isDegraded = Boolean(li?.enabled && !li?.available);
-    const nonIndexSources = new Set(['t3', 'dsh']);
-    const usedFallbackScan = engines.length > 0
-      ? engines.includes('scan')
-      : !nonIndexSources.has(sourceId);
+    const isDegraded = Boolean(indexFallback || (li?.enabled && !li?.available));
+    const usedFallbackScan = Boolean(
+      indexFallback ||
+      (engines.length > 0 ? engines.includes('scan') : !NON_LOCAL_INDEX_SOURCES.has(sourceId)),
+    );
     const showDegraded = isDegraded && usedFallbackScan;
     if (showDegraded) hints.push(t('diagDegradedHint'));
 
@@ -493,13 +521,17 @@
     }, 0);
     if (skippedTotal > 0) hints.push(t('diagSkippedHint', { n: skippedTotal }));
 
-    const hasFilters = Boolean(state.role || state.datePreset || state.since || state.until || state.group || state.regex);
+    const regexActiveForScope = Boolean(
+      state.regex && (sourceId === '__all__' || activeSourceObj()?.capabilities?.regex),
+    );
+    const hasFilters = Boolean(state.role || state.datePreset || state.since || state.until || state.group || regexActiveForScope);
     if (hasFilters) hints.push(t('diagFiltersHint'));
     if (!hints.length) return '';
 
     const needStatusBtn = showDegraded || skippedTotal > 0;
+    const isWarn = needStatusBtn || unsupportedSources.length > 0;
     return `
-      <div class="aav-diag-card${needStatusBtn ? ' warn' : ''}">
+      <div class="aav-diag-card${isWarn ? ' warn' : ''}">
         ${hints.map(h => `<div>${esc(h)}</div>`).join('')}
         ${needStatusBtn ? `<div class="aav-diag-actions"><button type="button" class="aav-diag-btn" data-open-status="1">${esc(t('diagOpenStatus'))}</button></div>` : ''}
       </div>
@@ -787,13 +819,32 @@
       const allResults = data.results || [];
       const groups = allResults.filter(g => g.items && g.items.length > 0);
       const failed = allResults.filter(g => g.error);
+      const unsupported = allResults.filter(g => g.engine === 'unsupported');
+      const unsupportedNames = unsupported.map(u => u.label || u.source);
       const anyMetadataOnly = allResults.some(g => g.metadataOnly);
       const anyTruncated = Boolean(data.truncated) || allResults.some(g => g.truncated);
+      const usedIndexedScan = Boolean(
+        state.q && !state.regex && allResults.some(g => g.engine === 'scan' && !NON_LOCAL_INDEX_SOURCES.has(g.source)),
+      );
+      const runtimeFallback = Boolean(
+        data.indexFallback ||
+        allResults.some(g => g.indexFallback) ||
+        (state.health?.localIndex?.enabled && usedIndexedScan),
+      );
+      const recoveredIndexed = Boolean(
+        state.q && !runtimeFallback && allResults.some(g => g.engine === 'local-fts5' || g.engine === 'local-like'),
+      );
+      const fallbackReason = data.degradedReason || allResults.find(g => g.degradedReason)?.degradedReason || '';
+      if (state.q) {
+        syncRuntimeFallbackState({ indexFallback: runtimeFallback, degradedReason: fallbackReason, recoveredIndexed });
+      }
 
       let statusTxt = state.q
         ? t('statusCrossSearch', { q: state.q, n: data.totalHits || 0 })
         : t('statusCrossList', { n: data.totalHits || 0 });
       if (failed.length) statusTxt += t('statusPartialError', { n: failed.length });
+      if (unsupportedNames.length) statusTxt += t('statusRegexSkipped', { sources: unsupportedNames.join(', ') });
+      if (runtimeFallback) statusTxt += t('statusIndexFallback');
       if (anyTruncated) statusTxt += t('statusTruncated');
       st.textContent = statusTxt;
 
@@ -802,6 +853,10 @@
             <strong>${esc(t('queryErrorTitle'))} (${failed.length})</strong>
             ${failed.map(f => `<div class="aav-err-item"><span class="badge">${esc(f.label || f.source)}</span> ${esc(f.error)}</div>`).join('')}
           </div>`
+        : '';
+
+      const unsupportedBannerHtml = unsupportedNames.length
+        ? `<div class="aav-diag-card warn"><div>${esc(t('diagRegexUnsupported', { sources: unsupportedNames.join(', ') }))}</div></div>`
         : '';
 
       const nudgeHtml = buildContextualNudgeHtml({
@@ -813,7 +868,12 @@
       if (!groups.length && failed.length) {
         const hasHealthySources = allResults.length > failed.length;
         const diagHtml = state.q && hasHealthySources
-          ? buildZeroHitDiagHtml({ sourceId: '__all__', engines: allResults.filter(r => !r.error).map(r => r.engine) })
+          ? buildZeroHitDiagHtml({
+              sourceId: '__all__',
+              engines: allResults.filter(r => !r.error).map(r => r.engine),
+              indexFallback: runtimeFallback,
+              unsupportedSources: unsupportedNames,
+            })
           : '';
         listEl.innerHTML = errHtml + (hasHealthySources ? `<div class="empty">${esc(state.q ? t('noResults') : t('noSessions'))}</div>` + diagHtml : '');
         bindNudgeButtons(listEl);
@@ -821,12 +881,19 @@
       }
 
       if (!groups.length) {
-        const diagHtml = state.q ? buildZeroHitDiagHtml({ sourceId: '__all__', engines: allResults.map(r => r.engine) }) : '';
+        const diagHtml = state.q
+          ? buildZeroHitDiagHtml({
+              sourceId: '__all__',
+              engines: allResults.map(r => r.engine),
+              indexFallback: runtimeFallback,
+              unsupportedSources: unsupportedNames,
+            })
+          : '';
         listEl.innerHTML = `<div class="empty">${esc(state.q ? t('noResults') : t('noSessions'))}</div>` + diagHtml + nudgeHtml;
         bindNudgeButtons(listEl);
         return;
       }
-      listEl.innerHTML = errHtml + groups.map(g => {
+      listEl.innerHTML = errHtml + unsupportedBannerHtml + groups.map(g => {
         const truncSuffix = g.truncated ? ' · ⚠' : '';
         const hdr = `<div class="aav-group-hdr"><span>${esc(g.label)}</span><span>${g.count} · ${esc(g.engine)}${truncSuffix}</span></div>`;
         const rows = g.items.map(it => renderSessionCardHtml(it, g.source, Boolean(state.q))).join('');
@@ -871,14 +938,32 @@
       const data = await readApiJson(r);
       if (seq !== listReqSeq) return;
       const items = data.items || [];
+      const isSearch = data.mode === 'search';
+      const usedIndexedScan = Boolean(
+        isSearch && !state.regex && data.engine === 'scan' && !NON_LOCAL_INDEX_SOURCES.has(src.id),
+      );
+      const runtimeFallback = Boolean(
+        isSearch && (data.indexFallback || (state.health?.localIndex?.enabled && usedIndexedScan)),
+      );
+      const recoveredIndexed = Boolean(
+        isSearch && !runtimeFallback && (data.engine === 'local-fts5' || data.engine === 'local-like'),
+      );
+      if (isSearch) {
+        syncRuntimeFallbackState({
+          indexFallback: runtimeFallback,
+          degradedReason: data.degradedReason || '',
+          recoveredIndexed,
+        });
+      }
 
-      let statusTxt = data.mode === 'search'
+      let statusTxt = isSearch
         ? t('statusSearch', { q: state.q, engine: data.engine || 'scan', n: items.length })
         : t('statusList', { n: items.length });
+      if (runtimeFallback) statusTxt += t('statusIndexFallback');
       if (data.truncated) statusTxt += t('statusTruncated');
       st.textContent = statusTxt;
 
-      const nudgeHtml = data.mode === 'search'
+      const nudgeHtml = isSearch
         ? buildContextualNudgeHtml({
             zeroHits: items.length === 0,
             metadataOnly: Boolean(data.metadataOnly),
@@ -887,8 +972,10 @@
         : '';
 
       if (!items.length) {
-        const diagHtml = data.mode === 'search' ? buildZeroHitDiagHtml({ sourceId: src.id, engines: [data.engine] }) : '';
-        listEl.innerHTML = `<div class="empty">${esc(data.mode === 'search' ? t('noResults') : t('noSessions'))}</div>` + diagHtml + nudgeHtml;
+        const diagHtml = isSearch
+          ? buildZeroHitDiagHtml({ sourceId: src.id, engines: [data.engine], indexFallback: runtimeFallback })
+          : '';
+        listEl.innerHTML = `<div class="empty">${esc(isSearch ? t('noResults') : t('noSessions'))}</div>` + diagHtml + nudgeHtml;
         bindNudgeButtons(listEl);
         return;
       }

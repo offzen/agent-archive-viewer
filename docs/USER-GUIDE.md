@@ -95,7 +95,7 @@ docker run --rm -p 127.0.0.1:3080:3080 \
 ```mermaid
 flowchart TB
     subgraph Top["顶部双栏工具区 (Header)"]
-        T1["第一行：◧ 侧栏开关 · 数据源切换栏 (🌐 全部 / ⭐ 收藏 / T3 / DSH / Claude / … / 🔌 扩展检索) · 🔄 热重载 / EN·中 / ⚙️ 编辑器 / ⌨️ 快捷键 / 📖 帮助"]
+        T1["第一行：◧ 侧栏开关 · 状态徽章(点击查索引诊断) · 数据源切换栏 (🌐 全部 / ⭐ 收藏 / T3 / DSH / Claude / … / 🔌 扩展检索) · 🔄 热重载 / EN·中 / ⚙️ 编辑器 / ⌨️ 快捷键 / 📖 帮助"]
         T2["第二行：🔍 全文搜索框 + 搜索/重置 · 角色过滤 (用户/助手) · 时间范围 (今天/7天/30天/自定义) · Regex 正则 · A-/A+ 字号 / ↔ 页宽 / ☀️ 主题"]
     end
 
@@ -121,6 +121,7 @@ flowchart TB
    - **时间范围**：支持 `今天`、`近 7 天`、`近 30 天` 及 `自定义起止日期`（闭区间下推至底层索引过滤）。
    - **安全正则（`Regex`）**：勾选后支持正则表达式匹配（内置嵌套量词防护，避免慢查询卡死）。
    - **扫描上限提示**：若超大会话目录在无索引模式下触发单次扫描上限，列表顶部会显示黄色截断提示条，不会静默漏报。
+   - **索引与数据源诊断弹窗（`📊 索引与数据源状态`）**：点击顶栏标题右侧的状态徽章即可打开实时诊断面板，查看本地 SQLite FTS5 索引状态（正常 / 降级直接扫描 / 已禁用）、已索引文档数、最后同步时间、降级原因、各数据源跳过/畸形文件计数及已脱敏告警；若检索返回 0 命中，列表区还会自动给出上下文排障提示（当前筛选条件、索引降级状态、跳过畸形文件计数与一键打开诊断面板按钮）。
 3. **本地星标收藏（`⭐ 收藏`）**：
    - 阅读重要排障会话时点击右上角 **`☆ 收藏`**（变为 `★ 已收藏`），即可在顶栏 `⭐ 收藏` 视图中随时秒开（保存在当前浏览器本地存储，零服务端写入）。
 
@@ -169,11 +170,12 @@ flowchart TB
 除启动 Web 界面外，`archive-viewer` 还提供全套终端自检、搜索与导出子命令：
 
 ```bash
-# 1) 环境与数据源健康体检（检查 Node 版本、zstd、本地 FTS5 缓存与各源会话计数）
+# 1) 环境与数据源健康体检（检查 Node 版本、SQLite FTS5 探活、zstd、本地索引降级原因与各源计数/跳过告警）
 node bin/archive-viewer.mjs doctor --config ./archive-viewer.local.json
 
-# 2) 不开浏览器，直接在终端跨全部本地源搜索对话（支持按角色、时间与正则过滤）
+# 2) 不开浏览器，直接在终端跨全部本地源搜索对话（支持 --role user|assistant、时间、正则与 --json 结构化输出）
 node bin/archive-viewer.mjs search "sqlite lock" --role assistant --since 2026-11-01 --limit 10
+node bin/archive-viewer.mjs search "sqlite lock" --config ./archive-viewer.local.json --json
 
 # 3) 在终端将指定会话脱敏导出为 Markdown 文件（输出文件权限自动设为 0600）
 node bin/archive-viewer.mjs export claude <session-id> -o ./exported-session.md
@@ -228,6 +230,8 @@ node bin/archive-viewer.mjs mcp link ~/gitea-search-mcp \
    只要服务启动时显式指定了 `--config ./archive-viewer.local.json`（或环境变量 `ARCHIVE_VIEWER_CONFIG`），修改数据源、工作区白名单、鉴权口令或 MCP 配置后均无需重启——点击浏览器右上角的 **`🔄`（热重载）** 即可在线生效（仅更改监听地址 `host` 或端口 `port` 时需重启进程；若启动时未传 `--config`，请重启并加上 `--config`）。
 5. **DSH 会话列表能看到历史冷会话，但搜索时提示仅检索了元数据或打不开正文？**
    请运行 `node bin/archive-viewer.mjs doctor` 检查宿主机是否已安装 `zstd` CLI（读取 `.v4.jsonl.zstd` 所需）。此外，单机模式默认查询热会话 FTS5 库（`session-query.sqlite`）与冷会话目录摘要，不会在单次请求中暴力解压上千个冷归档包；如需全量历史冷归档中文全文检索，请按第 5 节挂载 `gitea-search-mcp`。
+6. **搜索返回 0 命中，或遇到未编译 FTS5 的 Node / 只读缓存目录怎么办？**
+   服务启动时会自动探测 `node:sqlite` + FTS5 与本地缓存目录可写性；若不可用会打印明确告警并自动回退为直接文件扫描（不会静默漏搜）。你可以点击顶栏标题旁的状态徽章打开 **「📊 索引与数据源状态」** 弹窗，或运行 `node bin/archive-viewer.mjs doctor` 查看具体降级原因及因格式不匹配/畸形 JSONL 被跳过的文件计数。
 
 ---
 

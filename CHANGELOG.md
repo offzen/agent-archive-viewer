@@ -7,18 +7,22 @@ All notable changes to `agent-archive-viewer` are documented in this file.
 Reliability & observability patch release fixing silent FTS5-missing search degradation, adding structured CLI JSON search output, and exposing live index/source diagnostics in the Web UI.
 
 ### Fixed
-- **SQLite FTS5 / Read-Only Index Fallback (`lib/core/local-index.mjs`, `lib/sources/file-source-core.mjs`)**:
-  - `localIndex.searchSource()` now returns `null` when SQLite/FTS5 initialization fails (e.g., Node builds without FTS5 or read-only cache directories) instead of silently returning `0` hits claiming `engine: 'local-fts5'`;
-  - All 6 file-backed adapters (`markdown`, `claude`, `codex`, `gemini`, `aider`, `opencode`) now genuinely fall back to direct file scan (`engine: 'scan'`) when the local index is unavailable;
-  - Malformed or schema-mismatched Claude/Codex `.jsonl` files with zero valid user/assistant messages are skipped cleanly instead of entering the catalog as unsearchable ghost sessions.
+- **SQLite FTS5 / Read-Only Index Fallback, Concurrency & Upgrade Safety (`lib/core/local-index.mjs`, `lib/sources/file-source-core.mjs`, `lib/sources/*.mjs`)**:
+  - `localIndex.searchSource()` now returns `null` and marks `stats().available = false` with sanitized `degradedReason` when SQLite/FTS5 initialization, sync, or query execution fails (propagating `indexFallback: true` to HTTP/UI search responses), instead of silently returning `0` hits claiming `engine: 'local-fts5'`;
+  - `localIndex.syncSource()` now resolves live `fts_rowid`, `mtime_ms`, and `size_bytes` strictly inside `BEGIN IMMEDIATE` (removing stale pre-lock rowid fallbacks so concurrent server/CLI syncs cannot delete reused FTS rows) and cleanly rebuilds pre-v3 legacy rows on upgrade so UTF-16 surrogate-pair truncated records are never misclassified;
+  - All 6 file-backed adapters (`markdown`, `claude`, `codex`, `gemini`, `aider`, `opencode`) genuinely fall back to direct file scan (`engine: 'scan'`) when the local index is unavailable, isolate per-source index scopes, normalize Windows drive-root (`C:\`) and UNC share containment without double separators, and guard all timestamp conversions via `safeIsoDate` so malformed OpenCode/agent timestamps never abort startup or CLI search;
+  - Malformed or schema-mismatched Claude, Codex, Gemini, OpenCode, and Aider session files with zero valid turns are skipped cleanly with `skippedCount` and redacted `recentErrors` retained in `/api/health` and `doctor` even when `0` valid sessions remain.
+- **Strict Role/Source Validation, Regex Exclusion Reporting, Redaction & MCP Client Version (`bin/archive-viewer.mjs`, `lib/config.mjs`, `lib/server.mjs`, `public/app.js`, `lib/mcp/base-bridge.mjs`)**:
+  - Strictly validate `--role` (CLI) and `/api/search?role=` (HTTP `400`) to `user` or `assistant`, normalize `ARCHIVE_VIEWER_ONLY` / `--only` / `--source` case-insensitively without echoing unrecognized raw values, and surface regex-unsupported sources (`engine: 'unsupported'`, `excludedSources`) explicitly in both CLI (`search` text/JSON, exiting `1` when all active sources are excluded) and cross-source Web UI;
+  - Redact all CLI search hit fields (`id`, `title`, `group`, `snippet`, `relPath`, timestamps) and local-index error summaries, and dynamically sync `MCP_CLIENT_INFO.version` from `package.json`.
 
 ### Added
 - **Runtime FTS5 Probe & Startup Diagnostics (`bin/archive-viewer.mjs`, `lib/core/local-index.mjs`)**:
   - `archive-viewer doctor` now explicitly probes `node:sqlite` + FTS5 (`sqliteFts5: { ok, sqlite, fts5, error }`) and reports `localIndex.available`, `fts5Supported`, `indexedDocs`, `lastSyncAt`, and `degradedReason`;
   - `archive-viewer serve` logs an explicit startup warning whenever SQLite FTS5 or the local index is unavailable and notes the automatic file-scan fallback.
 - **Machine-Readable CLI Search (`bin/archive-viewer.mjs`)**:
-  - `archive-viewer search <query> --json` now emits structured JSON (`{ ok, query, totalHits, truncated, hasErrors, errors, results }`, including `totalHits: 0` on zero matches);
-  - Default human-readable text mode prints a concise zero-match notice to `stderr` while keeping `stdout` clean for pipelines.
+  - `archive-viewer search <query> --json` now emits structured JSON (`{ ok, query, totalHits, truncated, hasErrors, excludedSources, errors, results }`, including `totalHits: 0` on zero matches and explicit exit codes `0` / `1` / `2`);
+  - Default human-readable text mode prints concise zero-match and regex-exclusion notices to `stderr` while keeping `stdout` clean for pipelines.
 - **Web UI Index & Source Status Diagnostics (`lib/server.mjs`, `public/`)**:
   - Upgraded `/api/health` with `sqliteFts5`, `localIndex` availability/last-sync/degraded reason, and per-source `skippedCount` & redacted `recentErrors`;
   - Made the top-bar status badge clickable to open a bilingual **Index & Source Diagnostics** modal, and added contextual zero-hit diagnostic hints (active filters, index fallback, skipped malformed files).

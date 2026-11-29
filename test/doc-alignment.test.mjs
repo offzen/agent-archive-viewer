@@ -1,12 +1,14 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { execFileSync } from 'node:child_process';
+import { execFileSync, spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { resolveConfig } from '../lib/config.mjs';
+import { MCP_CLIENT_INFO } from '../lib/mcp/base-bridge.mjs';
 import { extractMcpFromConfigObject, normalizeMcpLaunchTarget } from '../lib/mcp/onboarding.mjs';
+import { createArchiveViewerServer } from '../lib/server.mjs';
 
 const ROOT = path.resolve(fileURLToPath(new URL('..', import.meta.url)));
 
@@ -36,7 +38,10 @@ test('Documentation-Alignment Gate: version, Node baseline, C3 doc separation, C
   assert.ok(pkg.homepage, 'package.json must declare homepage');
   assert.ok(pkg.bugs?.url, 'package.json must declare bugs.url');
   assert.ok(changelog.includes(`## [${pkg.version}]`), `CHANGELOG.md missing heading for v${pkg.version}`);
+  assert.equal(MCP_CLIENT_INFO.version, pkg.version, `MCP_CLIENT_INFO.version must match package.json (${pkg.version})`);
   assert.ok(userGuide.includes(`v${pkg.version}`), `docs/USER-GUIDE.md missing version v${pkg.version}`);
+  assert.ok(userGuide.includes('--json'), 'docs/USER-GUIDE.md must document CLI search --json');
+  assert.ok(userGuide.includes('索引与数据源状态'), 'docs/USER-GUIDE.md must document the Index & Source Diagnostics modal');
   assert.ok(userGuide.includes('>=22.16.0'), 'docs/USER-GUIDE.md must state Node.js >=22.16.0');
   assert.ok(manual.includes(`v${pkg.version}`), `docs/MANUAL.md missing version v${pkg.version}`);
   assert.ok(manual.includes('>=22.16.0'), 'docs/MANUAL.md must state Node.js >=22.16.0');
@@ -172,6 +177,154 @@ test('Documentation-Alignment Gate: version, Node baseline, C3 doc separation, C
       !src.includes('/tmp/gitea-search-mcp-demo/mirrors'),
       `${label} must not reference non-existent /tmp/gitea-search-mcp-demo/mirrors`,
     );
+  }
+
+  // 8. Finding #9: v0.3.1 CLI JSON schema, exit codes (0/1/2), /api/health diagnostics, and /api/search contracts in MANUAL.md
+  const requiredManualContracts = [
+    '"ok"',
+    '"query"',
+    '"totalHits"',
+    '"truncated"',
+    '"hasErrors"',
+    '"excludedSources"',
+    '"errors"',
+    '"results"',
+    '**`0`**',
+    '**`1`**',
+    '**`2`**',
+    'sqliteFts5',
+    'localIndex',
+    'available',
+    'fts5Supported',
+    'indexedDocs',
+    'lastSyncAt',
+    'degradedReason',
+    'skippedCount',
+    'recentErrors',
+    'HTTP `400`',
+    'engine: "unsupported"',
+    'indexFallback: true',
+  ];
+  for (const token of requiredManualContracts) {
+    assert.ok(manual.includes(token), `docs/MANUAL.md missing response/exit-code contract token: ${token}`);
+  }
+  const sec34 = manual.slice(manual.indexOf('### 3.4 CLI `search --json`'));
+  const jsonFenceMatch = sec34.match(/```json\r?\n([\s\S]*?)\r?\n\s*```/);
+  assert.ok(jsonFenceMatch, 'docs/MANUAL.md section 3.4 must include a JSON example block');
+  const manualSearchEx = JSON.parse(jsonFenceMatch[1]);
+  const manualMdRes = manualSearchEx.results.find(r => r.source === 'markdown');
+  assert.equal(manualMdRes?.engine, 'regex', 'Mixed --regex MANUAL.md example must use engine: "regex" for markdown');
+  for (const r of manualSearchEx.results) {
+    assert.equal(r.count, r.items.length, `MANUAL.md example count must equal items.length for ${r.source}`);
+  }
+  assert.equal(
+    manualSearchEx.totalHits,
+    manualSearchEx.results.reduce((sum, r) => sum + r.count, 0),
+    'MANUAL.md example totalHits must equal sum of result counts',
+  );
+});
+
+test('Documentation-Alignment Live Contract Check: CLI search --json exit codes (0/1/2), /api/health shapes, and /api/search validation match MANUAL.md', async () => {
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'aav-doc-contract-'));
+  const mdDir = path.join(tmp, 'md');
+  const gemDir = path.join(tmp, 'gemini');
+  const dshHotDir = path.join(tmp, 'dsh', 'state', '.dsh', 'sessions');
+  const idxDb = path.join(tmp, 'idx.sqlite');
+  fs.mkdirSync(mdDir, { recursive: true });
+  fs.mkdirSync(gemDir, { recursive: true });
+  fs.mkdirSync(dshHotDir, { recursive: true });
+  fs.writeFileSync(path.join(mdDir, 'contract.md'), '# Contract Doc\n\nDocContractToken123 verified.\n', 'utf8');
+  fs.writeFileSync(path.join(gemDir, 'session-broken.json'), '{broken-json', 'utf8');
+
+  const cliBin = path.join(ROOT, 'bin', 'archive-viewer.mjs');
+  let srv = null;
+  try {
+    // 1. CLI search --json exit 0 schema
+    const okRun = spawnSync(
+      process.execPath,
+      [cliBin, 'search', 'DocContractToken123', '--md-dir', mdDir, '--dsh-root', path.join(tmp, 'dsh'), '--regex', '--index-db', idxDb, '--no-auto-discover', '--json'],
+      { encoding: 'utf8' },
+    );
+    assert.equal(okRun.status, 0);
+    const okJson = JSON.parse(okRun.stdout);
+    assert.deepEqual(
+      Object.keys(okJson).sort(),
+      ['errors', 'excludedSources', 'hasErrors', 'ok', 'query', 'results', 'totalHits', 'truncated'],
+    );
+    assert.equal(okJson.ok, true);
+    assert.deepEqual(okJson.excludedSources, ['dsh']);
+    const mdRes = okJson.results.find(r => r.source === 'markdown');
+    assert.ok(mdRes, 'Live CLI --regex output must include markdown result');
+    assert.equal(mdRes.engine, 'regex');
+    assert.equal(mdRes.count, 1);
+    for (const r of okJson.results) {
+      assert.equal(r.count, r.items.length, `Live CLI count must equal items.length for ${r.source}`);
+    }
+    assert.equal(okJson.totalHits, okJson.results.reduce((sum, r) => sum + r.count, 0));
+
+    // 2. CLI search --json exit 1 when all active sources are excluded by --regex
+    const exclRun = spawnSync(
+      process.execPath,
+      [cliBin, 'search', 'DocContractToken123', '--dsh-root', path.join(tmp, 'dsh'), '--regex', '--no-auto-discover', '--json'],
+      { encoding: 'utf8' },
+    );
+    assert.equal(exclRun.status, 1);
+    const exclJson = JSON.parse(exclRun.stdout);
+    assert.equal(exclJson.ok, false);
+    assert.equal(exclJson.hasErrors, true);
+    assert.deepEqual(exclJson.excludedSources, ['dsh']);
+
+    // 3. CLI search --json exit 2 on usage/validation error
+    const usageRun = spawnSync(
+      process.execPath,
+      [cliBin, 'search', 'DocContractToken123', '--role', 'system', '--no-auto-discover', '--json'],
+      { encoding: 'utf8' },
+    );
+    assert.equal(usageRun.status, 2);
+    const usageJson = JSON.parse(usageRun.stdout);
+    assert.equal(usageJson.ok, false);
+    assert.match(usageJson.error, /Invalid --role/);
+
+    // 4. HTTP /api/health & /api/search documented contracts
+    const created = createArchiveViewerServer({
+      host: '127.0.0.1',
+      port: 0,
+      disableAutoDiscovery: true,
+      mdDirs: [mdDir],
+      geminiDir: gemDir,
+      dshRoot: path.join(tmp, 'dsh'),
+      indexDbPath: idxDb,
+    });
+    srv = created.server;
+    await new Promise(resolve => srv.listen(0, '127.0.0.1', resolve));
+    const base = `http://127.0.0.1:${srv.address().port}`;
+
+    const health = await (await fetch(`${base}/api/health`)).json();
+    assert.equal(typeof health.sqliteFts5?.ok, 'boolean');
+    assert.equal(typeof health.sqliteFts5?.sqlite, 'boolean');
+    assert.equal(typeof health.sqliteFts5?.fts5, 'boolean');
+    assert.equal('error' in health.sqliteFts5, true);
+    for (const k of ['enabled', 'available', 'fts5Supported', 'indexedDocs', 'lastSyncAt', 'degradedReason', 'sources']) {
+      assert.equal(k in health.localIndex, true, `/api/health localIndex missing key: ${k}`);
+    }
+    assert.equal('dbPath' in health.localIndex, false);
+    const gemHealth = health.sources.find(s => s.id === 'gemini');
+    assert.ok(gemHealth, 'Explicitly configured Gemini dir with malformed files must appear in /api/health');
+    assert.equal(gemHealth.count, 0);
+    assert.equal(gemHealth.skippedCount, 1);
+    assert.equal(Array.isArray(gemHealth.recentErrors) && gemHealth.recentErrors.length === 1, true);
+
+    const badRoleRes = await fetch(`${base}/api/search?q=DocContractToken123&role=system`);
+    assert.equal(badRoleRes.status, 400);
+    const badRoleBody = await badRoleRes.json();
+    assert.equal(badRoleBody.ok, false);
+
+    const rxSearch = await (await fetch(`${base}/api/search?q=DocContractToken123&regex=1`)).json();
+    assert.equal(rxSearch.ok, true);
+    assert.equal(rxSearch.results.find(r => r.source === 'dsh')?.engine, 'unsupported');
+  } finally {
+    if (srv) await new Promise(resolve => srv.close(resolve));
+    fs.rmSync(tmp, { recursive: true, force: true, maxRetries: 3, retryDelay: 50 });
   }
 });
 

@@ -126,6 +126,7 @@
       diagDegradedHint: '本地 FTS5 索引已降级，当前正使用直接文件扫描。',
       diagSkippedHint: '检测到 {n} 个文件因格式不匹配或 JSONL 畸形被跳过。',
       diagFiltersHint: '当前启用了筛选条件（角色/时间/分组/正则），可尝试重置后再搜。',
+      diagRegexUnsupported: '已跳过不支持正则搜索的数据源：{sources}（取消勾选「正则」即可检索这些源）。',
       diagOpenStatus: '查看索引状态',
       authTitle: '🔒 需要访问令牌',
       authPlaceholder: '输入启动时配置的 --auth-token…',
@@ -167,6 +168,8 @@
       queryErrorTitle: '数据源查询失败',
       statusError: '查询失败：{err}',
       statusPartialError: ' · {n} 个源查询失败',
+      statusRegexSkipped: ' · 已跳过不支持正则的源：{sources}',
+      statusIndexFallback: ' · 索引降级回退扫描',
       statusTruncated: ' · 已达扫描上限（结果可能不完整）',
       // ViewerKit keys
       vkCustomPreset: '自定义模板',
@@ -356,6 +359,7 @@
       diagDegradedHint: 'Local SQLite FTS5 index is degraded; running in direct file scan fallback.',
       diagSkippedHint: '{n} file(s) skipped due to malformed JSONL or schema mismatch.',
       diagFiltersHint: 'Active filters (role/date/group/regex) may be narrowing results.',
+      diagRegexUnsupported: 'Skipped source(s) that do not support regex search: {sources} (uncheck Regex to include them).',
       diagOpenStatus: 'View Index Status',
       authTitle: '🔒 Access Token Required',
       authPlaceholder: 'Enter the server --auth-token…',
@@ -397,6 +401,8 @@
       queryErrorTitle: 'Source query failed',
       statusError: 'Query failed: {err}',
       statusPartialError: ' · {n} source(s) failed',
+      statusRegexSkipped: ' · regex unsupported: {sources}',
+      statusIndexFallback: ' · index fallback scan',
       statusTruncated: ' · scan limit reached (results may be incomplete)',
       // ViewerKit keys
       vkCustomPreset: 'Custom URI Template',

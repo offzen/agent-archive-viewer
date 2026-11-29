@@ -8,7 +8,12 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { execFileSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
-import { discoverDefaultSources, expandHome, resolveConfig } from '../lib/config.mjs';
+import {
+  KNOWN_SOURCE_IDS,
+  discoverDefaultSources,
+  expandHome,
+  resolveConfig,
+} from '../lib/config.mjs';
 import { renderSessionMarkdown } from '../lib/core/export.mjs';
 import { createLocalSearchIndex, probeSqliteFts5 } from '../lib/core/local-index.mjs';
 import { compileUserRegex } from '../lib/core/query-utils.mjs';
@@ -130,21 +135,7 @@ function expandEqualsFlags(rawArgv) {
   return out;
 }
 
-const KNOWN_SOURCE_IDS = new Set(['t3', 'dsh', 'markdown', 'claude', 'codex', 'gemini', 'aider', 'opencode']);
-
-function validateSourceList(raw, flag) {
-  const parts = String(raw || '').split(',').map(s => s.trim().toLowerCase()).filter(Boolean);
-  if (parts.length === 0) {
-    throw new CliUsageError(`Missing source ID for ${flag}. Valid sources: ${[...KNOWN_SOURCE_IDS].join(', ')}`);
-  }
-  const invalid = parts.filter(p => !KNOWN_SOURCE_IDS.has(p));
-  if (invalid.length > 0) {
-    throw new CliUsageError(
-      `Unknown source ID(s) for ${flag}: ${invalid.join(', ')}. Valid sources: ${[...KNOWN_SOURCE_IDS].join(', ')}`,
-    );
-  }
-  return parts.join(',');
-}
+const KNOWN_SOURCE_SET = new Set(KNOWN_SOURCE_IDS);
 
 function projectCliSearchHit(hit) {
   return {
@@ -191,8 +182,10 @@ export function parseCli(rawArgv) {
         throw new CliUsageError(`Invalid --port "${raw}" (expected integer 0-65535)`);
       }
       cli.port = n;
-    } else if (a === '--only' || a === '--source') cli.only = validateSourceList(requireVal(a), a);
-    else if (a === '--role') {
+    } else if (a === '--only' || a === '--source') {
+      cli.only = requireVal(a);
+      cli.onlyFlag = a;
+    } else if (a === '--role') {
       const roleVal = requireVal(a).trim().toLowerCase();
       if (roleVal !== 'user' && roleVal !== 'assistant') {
         throw new CliUsageError(`Invalid --role "${roleVal}" (expected user or assistant)`);
@@ -447,7 +440,11 @@ async function main() {
       throw new CliUsageError('Usage: archive-viewer search <query> [--source id] [--role user|assistant] [--regex] [--since YYYY-MM-DD] [--until YYYY-MM-DD] [--json]');
     }
     if (cli.regex) {
-      compileUserRegex(query, 'i');
+      try {
+        compileUserRegex(query, 'i');
+      } catch (rxErr) {
+        throw new CliUsageError(rxErr instanceof Error ? rxErr.message : String(rxErr));
+      }
     }
     const localIndex = config.indexDbPath ? createLocalSearchIndex({ dbPath: config.indexDbPath }) : null;
     try {
@@ -455,10 +452,11 @@ async function main() {
       const adapters = registry.list();
       const results = [];
       const errors = [];
+      const excludedSources = [];
       let totalHits = 0;
       let failures = 0;
 
-      if (config.onlySources?.length > 0) {
+      if (config.onlySources.length > 0) {
         for (const reqId of config.onlySources) {
           if (!registry.get(reqId)) {
             const msg = `Requested source unavailable or not configured: ${reqId}`;
@@ -476,6 +474,7 @@ async function main() {
               totalHits: 0,
               truncated: false,
               hasErrors: true,
+              excludedSources: [],
               errors,
               results: [],
             }, null, 2));
@@ -487,6 +486,7 @@ async function main() {
 
       for (const adapter of adapters) {
         if (cli.regex && adapter.capabilities?.regex === false) {
+          excludedSources.push(adapter.id);
           results.push({
             source: adapter.id,
             label: adapter.label,
@@ -516,6 +516,8 @@ async function main() {
             engine: res.engine || 'scan',
             truncated: Boolean(res.truncated),
             metadataOnly: Boolean(res.metadataOnly),
+            ...(res.indexFallback ? { indexFallback: true } : {}),
+            ...(res.degradedReason ? { degradedReason: res.degradedReason } : {}),
             count: items.length,
             items,
           });
@@ -543,7 +545,27 @@ async function main() {
           }
         }
       }
-      const allFailed = adapters.length > 0 && failures === adapters.length;
+
+      const searchedCount = adapters.length - excludedSources.length;
+      const allExcludedByRegex = adapters.length > 0 && searchedCount === 0 && excludedSources.length > 0;
+      if (allExcludedByRegex) {
+        const msg = `Regex search (--regex) is not supported by active source(s): ${excludedSources.join(', ')}`;
+        for (const exId of excludedSources) {
+          const ad = registry.get(exId);
+          errors.push({
+            source: exId,
+            ...(ad?.label ? { label: ad.label } : {}),
+            error: `Source "${exId}" does not support --regex search`,
+          });
+        }
+        if (!cli.json) {
+          console.error(`[agent-archive-viewer] ${msg}`);
+        }
+      } else if (!cli.json && excludedSources.length > 0) {
+        console.error(`[agent-archive-viewer] Skipped --regex on unsupported source(s): ${excludedSources.join(', ')}`);
+      }
+
+      const allFailed = allExcludedByRegex || (searchedCount > 0 && failures === searchedCount);
       if (cli.json) {
         console.log(JSON.stringify({
           ok: !allFailed,
@@ -551,11 +573,15 @@ async function main() {
           totalHits,
           truncated: results.some(r => r.truncated),
           hasErrors: errors.length > 0,
+          excludedSources,
           errors,
           results,
         }, null, 2));
-      } else if (totalHits === 0 && failures < adapters.length) {
-        console.error(`[agent-archive-viewer] No matches for "${redactText(query)}" across ${adapters.length} source(s).`);
+      } else if (allExcludedByRegex) {
+        // Explicit unsupported-regex notice already emitted above
+      } else if (totalHits === 0 && searchedCount > 0 && failures < searchedCount) {
+        const exclSuffix = excludedSources.length > 0 ? ` (skipped unsupported: ${excludedSources.join(', ')})` : '';
+        console.error(`[agent-archive-viewer] No matches for "${redactText(query)}" across ${searchedCount} source(s)${exclSuffix}.`);
       } else if (adapters.length === 0) {
         console.error('[agent-archive-viewer] No archive sources available to search.');
       }
@@ -569,9 +595,15 @@ async function main() {
   }
 
   if (sub === 'export') {
-    const [sourceId, sid] = cli.positional;
-    if (!sourceId || !sid) {
+    const [rawSourceId, sid] = cli.positional;
+    if (!rawSourceId || !sid) {
       throw new CliUsageError('Usage: archive-viewer export <source> <session-id> [-o out.md]');
+    }
+    const sourceId = String(rawSourceId).trim().toLowerCase();
+    if (!KNOWN_SOURCE_SET.has(sourceId)) {
+      throw new CliUsageError(
+        `Unknown source ID in export (1 unrecognized). Valid sources: ${KNOWN_SOURCE_IDS.join(', ')}`,
+      );
     }
     const registry = createSourceRegistry(config);
     const adapter = registry.get(sourceId);

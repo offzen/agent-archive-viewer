@@ -126,8 +126,8 @@ node bin/dsh-recall.mjs <session-id> --dsh-root /srv/dsh [--service dsh.service]
 | `--allow-insecure-lan` | `ARCHIVE_VIEWER_ALLOW_INSECURE_LAN=1` | `allowInsecureLan` | `false`（显式豁免非回环无令牌限制） |
 | — | `VIEWER_MAX_FILE_BYTES` | `maxFileBytes` | `2097152`（单次只读文本/代码预览上限，默认 `2 MiB`） |
 | — | `VIEWER_MAX_IMAGE_BYTES` | `maxImageBytes` | `10485760`（单次图片/SVG 预览上限，默认 `10 MiB`） |
-| `--only <list>` / `--source <id>` | `ARCHIVE_VIEWER_ONLY` | — | 逗号分隔启用子集，如 `t3,dsh,markdown` |
-| `--role <role>` | — | — | CLI `search` 按消息角色（如 `user` / `assistant`）过滤 |
+| `--only <list>` / `--source <id>` | `ARCHIVE_VIEWER_ONLY` | `onlySources` | 逗号分隔启用子集（大小写不敏感，如 `t3,dsh,markdown`；未知源 ID 报错但绝不回显原始环境变量值） |
+| `--role <role>` | — | — | CLI `search` 按消息角色过滤（仅支持 `user` 或 `assistant`） |
 | `--regex` | — | — | CLI `search` 启用安全正则表达式匹配（内置长度与嵌套量词 ReDoS 校验） |
 | `--since <YYYY-MM-DD>` | — | — | CLI `search` 起始日期/ISO 时间过滤（闭区间） |
 | `--until <YYYY-MM-DD>` | — | — | CLI `search` 结束日期/ISO 时间过滤（闭区间） |
@@ -156,12 +156,66 @@ node bin/dsh-recall.mjs <session-id> --dsh-root /srv/dsh [--service dsh.service]
 | `--probe-mcp` | — | — | `doctor` 子命令执行实时 MCP 握手探测 |
 | `--no-probe` | — | — | `mcp link` 写入配置时跳过实时 MCP 握手校验 |
 | `--with-mcp` | — | — | `init` 生成配置时自动导入首个检测到的宿主机 MCP 候选 |
-| `--json` | — | — | `search` / `mcp scan`（及 `dsh-recall`）输出结构化 JSON（含错误与 0 命中） |
+| `--json` | — | — | `search` / `mcp scan`（及 `dsh-recall`）输出结构化 JSON（含错误、截断状态与 0 命中） |
 | `--no-auto-discover` | `ARCHIVE_VIEWER_NO_AUTODISCOVER=1` | `disableAutoDiscovery` | `false`（隔离沙箱/测试环境下关闭默认 `$HOME` 探测） |
 | `-v` / `--version` | — | — | 输出当前版本号 |
 | `-h` / `--help` | — | — | 输出命令行帮助说明 |
 
-### 3.4 容器（Docker）与 Systemd 常驻部署
+### 3.4 CLI `search --json` 输出结构与退出码约定
+
+- **检索执行响应 JSON**（`stdout`）：
+  ```json
+  {
+    "ok": true,
+    "query": "sqlite.*lock",
+    "totalHits": 1,
+    "truncated": false,
+    "hasErrors": false,
+    "excludedSources": ["dsh"],
+    "errors": [],
+    "results": [
+      {
+        "source": "markdown",
+        "label": "Markdown Archives",
+        "engine": "regex",
+        "truncated": false,
+        "metadataOnly": false,
+        "count": 1,
+        "items": [
+          {
+            "id": "8f4a2c19e0b3d7a1",
+            "source": "markdown",
+            "title": "SQLite Lock Notes",
+            "group": "notes",
+            "workspace": "/workspace/notes",
+            "snippet": "# SQLite Lock Notes Resolved sqlite lock contention via WAL mode.",
+            "relPath": "sqlite-lock.md",
+            "sizeKB": 1,
+            "createdAt": "2026-11-29T10:00:00.000Z",
+            "updatedAt": "2026-11-29T10:00:00.000Z"
+          }
+        ]
+      },
+      {
+        "source": "dsh",
+        "label": "DSH Sessions",
+        "engine": "unsupported",
+        "truncated": false,
+        "metadataOnly": false,
+        "count": 0,
+        "items": []
+      }
+    ]
+  }
+  ```
+  - 当本地索引在运行时发生回退时，对应源的 `results[]` 条目会额外附带 `indexFallback: true` 与脱敏后的 `degradedReason`；不支持 `--regex` 的已激活源返回 `engine: "unsupported"` 并记录在 `excludedSources` 数组中。
+  - **参数校验失败响应 JSON**（携带 `--json` 时传入非法参数或非法正则）：输出 `{ "ok": false, "error": "<已脱敏错误说明>" }`（未知 `--source` / `ARCHIVE_VIEWER_ONLY` 仅报告未识别数量与合法源列表，绝不原样回显环境变量值）。
+- **退出码（Exit Code）语义**：
+  - **`0`**：检索正常完成（包括至少 1 个支持该查询模式的源成功完成检索且命中数为 `0` 的普通零命中场景）。
+  - **`1`**：运行期/数据源不可用错误（`--only` / `--source` 指定的源全部不可用、所有参与检索的源运行失败，或启用 `--regex` 时所有已激活数据源均因不支持正则被排除，`ok: false`）。
+  - **`2`**：命令行用法或参数校验错误（缺少 `<query>`、未知选项、非法的 `--role` / `--limit` / `--port` / `--source` / `ARCHIVE_VIEWER_ONLY`，或语法错误/存在 ReDoS 风险的 `--regex` 表达式）。
+
+### 3.5 容器（Docker）与 Systemd 常驻部署
 
 - **Docker 容器运行**（`Dockerfile` 默认以非特权 `USER node` 运行并设置 `ENV HOST=0.0.0.0`；按非回环强制鉴权策略，必须提供 `ARCHIVE_VIEWER_TOKEN`）：
   ```bash
@@ -245,12 +299,12 @@ node bin/dsh-recall.mjs <session-id> --dsh-root /srv/dsh [--service dsh.service]
 | :--- | :--- | :--- |
 | `GET` | `/healthz` | 极简存活探针（免鉴权，返回 `{ ok, version }`） |
 | `POST` | `/api/auth/login` | 校验令牌并写入 `aav_token` Cookie（需 `X-Archive-Viewer-CSRF: 1`） |
-| `GET` | `/api/health` | 返回版本、SQLite FTS5 探活结果、本地索引状态（可用性/最后同步时间/降级原因）、各数据源健康与跳过告警统计及 MCP 状态 |
+| `GET` | `/api/health` | 返回版本、`sqliteFts5`（`{ ok, sqlite, fts5, error }`）、`localIndex`（`{ enabled, available, fts5Supported, indexedDocs, lastSyncAt, degradedReason, sources }`，不暴露宿主机 `dbPath`）、`sources[]`（含单源 `count`、`skippedCount` 与已脱敏 `recentErrors`，显式配置的目录即使有效会话数为 `0` 仍保留上报）及 `mcp` 状态 |
 | `GET` | `/api/mcp/onboarding` | 返回脱敏后的本机可复用 MCP 候选列表与一键绑定命令模板 |
 | `GET` | `/api/docs/manual` | 读取内置离线帮助文档（支持 `?doc=guide`、`?doc=manual` 或 `?doc=readme`） |
 | `POST` | `/api/admin/reload` | 重新读取启动时指定的配置文件，热刷新数据源、本地索引与 MCP 桥接（保留当前监听 `host`/`port`，需 CSRF 头） |
 | `GET` | `/api/sources` | 返回已激活数据源列表与能力声明 |
-| `GET` | `/api/search` | 跨全部已激活数据源并行搜索（支持 `q`、`role`、`regex`、`since`、`until`、`limit`） |
+| `GET` | `/api/search` | 跨全部已激活数据源并行搜索（支持 `q`、`role`（仅 `user`/`assistant`，非法值返回 HTTP `400` `{ ok: false, error }`）、`regex`（非法/不安全正则返回 HTTP `400`；不支持正则的源返回 `engine: "unsupported"`）、`since`、`until`、`limit`；本地索引运行时回退会附带 `indexFallback: true` 与脱敏 `degradedReason`） |
 | `GET` | `/api/sources/:id/groups` | 获取指定数据源的分组统计 |
 | `GET` | `/api/sources/:id/sessions` | 列出或检索会话 |
 | `GET` | `/api/sources/:id/sessions/:sid` | 读取单条会话完整消息（已脱敏） |
