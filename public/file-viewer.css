@@ -261,6 +261,8 @@ mark.vk-find-hit.vk-find-cur { background: var(--vk-find-cur); color: #fff; }
   text-align: center;
 }
 .vk-mermaid-wrap svg { max-width: 100%; height: auto; }
+.vk-mermaid-wrap p { margin: 0; line-height: 1.4; }
+.vk-mermaid-wrap foreignObject { overflow: visible; }
 
 .vk-toc {
   width: 210px; flex-shrink: 0; position: sticky; top: 12px;

@@ -443,10 +443,18 @@
       const s = document.createElement('script');
       s.src = '/assets/vendor/mermaid.min.js';
       s.onload = () => resolve(global.mermaid);
-      s.onerror = () => reject(new Error('Failed to load mermaid.min.js'));
+      s.onerror = () => {
+        mermaidPromise = null;
+        reject(new Error('Failed to load mermaid.min.js'));
+      };
       document.head.appendChild(s);
     });
     return mermaidPromise;
+  }
+
+  function renderMermaidFallback(el, src, err) {
+    const msg = vt('vkMermaidFallback', { err: err?.message || 'syntax error' });
+    el.innerHTML = `<pre style="text-align:left;margin:0"><code>${esc(src)}</code></pre><div style="font-size:11px;color:var(--muted);margin-top:6px">${esc(msg)}</div>`;
   }
 
   async function renderMermaidIn(rootEl) {
@@ -454,7 +462,15 @@
     const nodes = rootEl.querySelectorAll('.vk-mermaid-wrap[data-mermaid-src]');
     if (!nodes.length) return;
     let m;
-    try { m = await ensureMermaidLoaded(); } catch { return; }
+    try {
+      m = await ensureMermaidLoaded();
+    } catch (err) {
+      for (const el of nodes) {
+        const src = el.getAttribute('data-mermaid-src') || '';
+        if (src.trim()) renderMermaidFallback(el, src, err);
+      }
+      return;
+    }
     if (!m) return;
     const isDark = getTheme() !== 'light';
     try {
@@ -467,13 +483,13 @@
     for (const el of nodes) {
       const src = el.getAttribute('data-mermaid-src') || '';
       if (!src.trim()) continue;
+      const id = 'vk-mmd-' + (++mermaidIdSeq);
       try {
-        const id = 'vk-mmd-' + (++mermaidIdSeq);
         const res = await m.render(id, src);
         el.innerHTML = res.svg || '';
       } catch (err) {
-        const msg = vt('vkMermaidFallback', { err: err?.message || 'syntax error' });
-        el.innerHTML = `<pre style="text-align:left;margin:0"><code>${esc(src)}</code></pre><div style="font-size:11px;color:var(--muted);margin-top:6px">${esc(msg)}</div>`;
+        document.getElementById('d' + id)?.remove();
+        renderMermaidFallback(el, src, err);
       }
     }
   }
