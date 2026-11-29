@@ -2,6 +2,27 @@
 
 All notable changes to `agent-archive-viewer` are documented in this file.
 
+## [0.3.1] - 2026-11-29
+
+Reliability & observability patch release fixing silent FTS5-missing search degradation, adding structured CLI JSON search output, and exposing live index/source diagnostics in the Web UI.
+
+### Fixed
+- **SQLite FTS5 / Read-Only Index Fallback (`lib/core/local-index.mjs`, `lib/sources/file-source-core.mjs`)**:
+  - `localIndex.searchSource()` now returns `null` when SQLite/FTS5 initialization fails (e.g., Node builds without FTS5 or read-only cache directories) instead of silently returning `0` hits claiming `engine: 'local-fts5'`;
+  - All 6 file-backed adapters (`markdown`, `claude`, `codex`, `gemini`, `aider`, `opencode`) now genuinely fall back to direct file scan (`engine: 'scan'`) when the local index is unavailable;
+  - Malformed or schema-mismatched Claude/Codex `.jsonl` files with zero valid user/assistant messages are skipped cleanly instead of entering the catalog as unsearchable ghost sessions.
+
+### Added
+- **Runtime FTS5 Probe & Startup Diagnostics (`bin/archive-viewer.mjs`, `lib/core/local-index.mjs`)**:
+  - `archive-viewer doctor` now explicitly probes `node:sqlite` + FTS5 (`sqliteFts5: { ok, sqlite, fts5, error }`) and reports `localIndex.available`, `fts5Supported`, `indexedDocs`, `lastSyncAt`, and `degradedReason`;
+  - `archive-viewer serve` logs an explicit startup warning whenever SQLite FTS5 or the local index is unavailable and notes the automatic file-scan fallback.
+- **Machine-Readable CLI Search (`bin/archive-viewer.mjs`)**:
+  - `archive-viewer search <query> --json` now emits structured JSON (`{ ok, query, totalHits, truncated, hasErrors, errors, results }`, including `totalHits: 0` on zero matches);
+  - Default human-readable text mode prints a concise zero-match notice to `stderr` while keeping `stdout` clean for pipelines.
+- **Web UI Index & Source Status Diagnostics (`lib/server.mjs`, `public/`)**:
+  - Upgraded `/api/health` with `sqliteFts5`, `localIndex` availability/last-sync/degraded reason, and per-source `skippedCount` & redacted `recentErrors`;
+  - Made the top-bar status badge clickable to open a bilingual **Index & Source Diagnostics** modal, and added contextual zero-hit diagnostic hints (active filters, index fallback, skipped malformed files).
+
 ## [0.3.0] - 2026-11-29
 
 Initial public release of `agent-archive-viewer` — a zero-dependency, local-first Web workbench and CLI for searching and reading AI coding agent session archives alongside linked workspace files.

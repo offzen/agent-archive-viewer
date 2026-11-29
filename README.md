@@ -25,7 +25,7 @@ Zero-dependency, local-first Web workbench and CLI for browsing and full-text se
 
 ## Quick Start (Standalone Core)
 
-Requirements: **Node.js `>=22.16.0`** (no `npm install` needed; install `zstd` CLI only if reading DSH `.v4.jsonl.zstd` archives).
+Requirements: **Node.js `>=22.16.0`** with built-in SQLite FTS5 (no `npm install` needed; automatically falls back to direct file scan if FTS5 is unavailable; install `zstd` CLI only if reading DSH `.v4.jsonl.zstd` archives).
 
 ```bash
 git clone https://github.com/offzen/agent-archive-viewer.git
@@ -39,9 +39,9 @@ node bin/archive-viewer.mjs
 node bin/archive-viewer.mjs init --out ./archive-viewer.local.json
 node bin/archive-viewer.mjs --config ./archive-viewer.local.json
 
-# Run diagnostics / CLI full-text search & redacted export
+# Run diagnostics / CLI full-text search (supports --json) & redacted export
 node bin/archive-viewer.mjs doctor --config ./archive-viewer.local.json
-node bin/archive-viewer.mjs search "hybrid search" --config ./archive-viewer.local.json
+node bin/archive-viewer.mjs search "hybrid search" --config ./archive-viewer.local.json --json
 ```
 
 Running on a remote dev server? Keep the default `127.0.0.1:3080` bind and forward over SSH (`ssh -N -L 3080:127.0.0.1:3080 my-dev-host`), or run in Docker with mandatory token authentication:

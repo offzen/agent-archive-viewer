@@ -10,8 +10,9 @@ import { execFileSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { discoverDefaultSources, expandHome, resolveConfig } from '../lib/config.mjs';
 import { renderSessionMarkdown } from '../lib/core/export.mjs';
-import { createLocalSearchIndex } from '../lib/core/local-index.mjs';
+import { createLocalSearchIndex, probeSqliteFts5 } from '../lib/core/local-index.mjs';
 import { compileUserRegex } from '../lib/core/query-utils.mjs';
+import { redactText } from '../lib/core/redact.mjs';
 import { formatUrlHost } from '../lib/core/security.mjs';
 import {
   discoverHostMcpCandidates,
@@ -61,7 +62,7 @@ Zero-dependency local-first archive workbench for AI coding agent sessions, work
 Usage:
   archive-viewer [serve] [options]
   archive-viewer init [--out archive-viewer.local.json] [--with-mcp]
-  archive-viewer search <query> [--source t3|dsh|markdown|claude|codex|gemini|aider|opencode] [--role user|assistant] [--regex] [--since YYYY-MM-DD] [--until YYYY-MM-DD] [--limit 20]
+  archive-viewer search <query> [--source t3|dsh|markdown|claude|codex|gemini|aider|opencode] [--role user|assistant] [--regex] [--since YYYY-MM-DD] [--until YYYY-MM-DD] [--limit 20] [--json]
   archive-viewer export <source> <session-id> [-o out.md]
   archive-viewer doctor [--config path] [--probe-mcp]
   archive-viewer mcp scan [--json]
@@ -102,7 +103,7 @@ Options:
   --probe-mcp              Run live MCP handshake probe during doctor
   --no-probe               Skip live MCP handshake check during mcp link
   --with-mcp               Import first detected host MCP candidate during init
-  --json                   Emit machine-readable JSON output (mcp scan)
+  --json                   Emit machine-readable JSON output (search, mcp scan)
   --auth-token <token>     Enable Bearer/Cookie auth (required for non-loopback bind)
   --allow-insecure-lan     Explicitly allow non-loopback bind without auth token
   --no-auto-discover       Disable automatic home-directory source discovery
@@ -364,7 +365,9 @@ async function main() {
   const config = resolveConfig({ cli });
 
   if (sub === 'doctor') {
+    const fts5Probe = probeSqliteFts5();
     const localIndex = config.indexDbPath ? createLocalSearchIndex({ dbPath: config.indexDbPath }) : null;
+    const indexStats = localIndex ? localIndex.stats() : null;
     const registry = createSourceRegistry(config, { localIndex });
     let zstdVer = 'unavailable';
     try { zstdVer = execFileSync('zstd', ['--version'], { encoding: 'utf8' }).trim(); } catch {}
@@ -372,13 +375,19 @@ async function main() {
     const report = {
       version: PKG.version,
       node: process.version,
+      sqliteFts5: fts5Probe,
       zstd: zstdVer,
       host: config.host,
       port: config.port,
       authEnabled: Boolean(config.authToken),
       localIndex: {
         enabled: Boolean(localIndex),
+        available: Boolean(indexStats?.available),
+        fts5Supported: indexStats ? indexStats.fts5Supported : fts5Probe.fts5,
         dbPath: config.indexDbPath || null,
+        indexedDocs: indexStats?.indexedDocs || 0,
+        lastSyncAt: indexStats?.lastSyncAt || null,
+        degradedReason: indexStats?.degradedReason || (!fts5Probe.ok ? fts5Probe.error : null),
       },
       sources: registry.healthAll(),
       mcpConfigured,
@@ -395,7 +404,7 @@ async function main() {
   if (sub === 'search') {
     const query = cli.positional.join(' ').trim();
     if (!query) {
-      throw new CliUsageError('Usage: archive-viewer search <query> [--source id] [--role user|assistant] [--regex] [--since YYYY-MM-DD] [--until YYYY-MM-DD]');
+      throw new CliUsageError('Usage: archive-viewer search <query> [--source id] [--role user|assistant] [--regex] [--since YYYY-MM-DD] [--until YYYY-MM-DD] [--json]');
     }
     if (cli.regex) {
       compileUserRegex(query, 'i');
@@ -404,6 +413,9 @@ async function main() {
     try {
       const registry = createSourceRegistry(config, { localIndex });
       const adapters = registry.list();
+      const results = [];
+      const errors = [];
+      let totalHits = 0;
       let failures = 0;
       for (const adapter of adapters) {
         try {
@@ -415,13 +427,56 @@ async function main() {
             until: cli.until || '',
             limit: cli.limit || 20,
           });
-          for (const hit of res.items || []) {
-            console.log(`[${adapter.id}] ${hit.id} | ${hit.title} | ${hit.snippet || ''}`);
+          const items = Array.isArray(res.items) ? res.items : [];
+          totalHits += items.length;
+          results.push({
+            source: adapter.id,
+            label: adapter.label,
+            engine: res.engine || 'scan',
+            truncated: Boolean(res.truncated),
+            metadataOnly: Boolean(res.metadataOnly),
+            count: items.length,
+            items,
+          });
+          if (!cli.json) {
+            for (const hit of items) {
+              console.log(`[${adapter.id}] ${hit.id} | ${hit.title} | ${hit.snippet || ''}`);
+            }
           }
         } catch (err) {
           failures++;
-          console.error(`[${adapter.id}] error: ${err instanceof Error ? err.message : String(err)}`);
+          const msg = redactText(err instanceof Error ? err.message : String(err));
+          errors.push({ source: adapter.id, label: adapter.label, error: msg });
+          results.push({
+            source: adapter.id,
+            label: adapter.label,
+            engine: 'error',
+            truncated: false,
+            metadataOnly: false,
+            count: 0,
+            items: [],
+            error: msg,
+          });
+          if (!cli.json) {
+            console.error(`[${adapter.id}] error: ${msg}`);
+          }
         }
+      }
+      if (cli.json) {
+        const allFailed = adapters.length > 0 && failures === adapters.length;
+        console.log(JSON.stringify({
+          ok: !allFailed,
+          query,
+          totalHits,
+          truncated: results.some(r => r.truncated),
+          hasErrors: errors.length > 0,
+          errors,
+          results,
+        }, null, 2));
+      } else if (totalHits === 0 && failures < adapters.length) {
+        console.error(`[agent-archive-viewer] No matches for "${query}" across ${adapters.length} source(s).`);
+      } else if (adapters.length === 0) {
+        console.error('[agent-archive-viewer] No archive sources available to search.');
       }
       if (adapters.length > 0 && failures === adapters.length) {
         process.exit(1);
@@ -456,7 +511,7 @@ async function main() {
     throw new CliUsageError(`Unknown subcommand "${cli.positional[0]}". Expected: serve | init | search | export | doctor | mcp`);
   }
 
-  const { server, host, port, registry } = createArchiveViewerServer({
+  const { server, host, port, registry, localIndex } = createArchiveViewerServer({
     _resolvedConfig: config,
     _configInputs: { cli, env: process.env },
   });
@@ -464,6 +519,21 @@ async function main() {
     const boundPort = server.address()?.port ?? port;
     const active = registry.list().map(s => s.id).join(', ') || 'none';
     console.log(`[agent-archive-viewer] listening on http://${formatUrlHost(host)}:${boundPort} (sources: ${active})`);
+    const fts5Probe = probeSqliteFts5();
+    if (!fts5Probe.ok) {
+      console.warn(
+        `[agent-archive-viewer] WARN: SQLite FTS5 unavailable (${fts5Probe.error}). ` +
+          'File-backed sources automatically fall back to direct file scan (slower on large archives); upgrade to Node.js >=22.16.0 with FTS5 for full-text indexing.',
+      );
+    } else if (localIndex && typeof localIndex.stats === 'function') {
+      const st = localIndex.stats();
+      if (!st.available && st.degradedReason) {
+        console.warn(
+          `[agent-archive-viewer] WARN: Local SQLite index degraded (${st.degradedReason}). ` +
+            'File-backed sources will fall back to direct file scan.',
+        );
+      }
+    }
   });
 }
 

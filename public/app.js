@@ -471,9 +471,42 @@
     `;
   }
 
+  function buildZeroHitDiagHtml({ sourceId = '__all__' } = {}) {
+    if (!state.q) return '';
+    const hints = [];
+    const li = state.health?.localIndex;
+    const isDegraded = Boolean(li?.enabled && !li?.available);
+    if (isDegraded) hints.push(t('diagDegradedHint'));
+
+    const allSources = state.health?.sources || [];
+    const scopedSources = sourceId === '__all__'
+      ? allSources
+      : allSources.filter(s => s.id === sourceId);
+    const skippedTotal = scopedSources.reduce((acc, s) => {
+      const idxSkipped = Number(li?.sources?.[s.id]?.skipped || 0);
+      return acc + Number(s.skippedCount || 0) + idxSkipped;
+    }, 0);
+    if (skippedTotal > 0) hints.push(t('diagSkippedHint', { n: skippedTotal }));
+
+    const hasFilters = Boolean(state.role || state.datePreset || state.since || state.until || state.group || state.regex);
+    if (hasFilters) hints.push(t('diagFiltersHint'));
+    if (!hints.length) return '';
+
+    const needStatusBtn = isDegraded || skippedTotal > 0;
+    return `
+      <div class="aav-diag-card${isDegraded || skippedTotal > 0 ? ' warn' : ''}">
+        ${hints.map(h => `<div>${esc(h)}</div>`).join('')}
+        ${needStatusBtn ? `<div class="aav-diag-actions"><button type="button" class="aav-diag-btn" data-open-status="1">${esc(t('diagOpenStatus'))}</button></div>` : ''}
+      </div>
+    `;
+  }
+
   function bindNudgeButtons(container) {
     container.querySelectorAll('[data-open-addon]').forEach(btn => {
       btn.addEventListener('click', () => selectSource('__addon__'));
+    });
+    container.querySelectorAll('[data-open-status]').forEach(btn => {
+      btn.addEventListener('click', () => openStatusModal());
     });
   }
 
@@ -779,7 +812,8 @@
       }
 
       if (!groups.length) {
-        listEl.innerHTML = `<div class="empty">${esc(state.q ? t('noResults') : t('noSessions'))}</div>` + nudgeHtml;
+        const diagHtml = state.q ? buildZeroHitDiagHtml({ sourceId: '__all__' }) : '';
+        listEl.innerHTML = `<div class="empty">${esc(state.q ? t('noResults') : t('noSessions'))}</div>` + diagHtml + nudgeHtml;
         bindNudgeButtons(listEl);
         return;
       }
@@ -844,7 +878,8 @@
         : '';
 
       if (!items.length) {
-        listEl.innerHTML = `<div class="empty">${esc(data.mode === 'search' ? t('noResults') : t('noSessions'))}</div>` + nudgeHtml;
+        const diagHtml = data.mode === 'search' ? buildZeroHitDiagHtml({ sourceId: src.id }) : '';
+        listEl.innerHTML = `<div class="empty">${esc(data.mode === 'search' ? t('noResults') : t('noSessions'))}</div>` + diagHtml + nudgeHtml;
         bindNudgeButtons(listEl);
         return;
       }
@@ -1641,9 +1676,121 @@
 
   function updateHealthBadge(j) {
     const badge = $('healthBadge');
-    const total = (j.sources || []).reduce((a, b) => a + (b.count || 0), 0);
-    badge.className = 'badge' + (j.mcp?.ready ? ' ok' : '');
-    badge.textContent = `${total} items` + (j.mcp?.configured ? ` · ${j.mcp.ready ? t('mcpOnline') : t('mcpStandby')}` : '');
+    const sources = j.sources || [];
+    const total = sources.reduce((a, b) => a + (b.count || 0), 0);
+    const li = j.localIndex || {};
+    const indexDegraded = Boolean(li.enabled && !li.available);
+    const hasWarnings = indexDegraded || sources.some(s => (s.skippedCount || 0) > 0 || (s.recentErrors && s.recentErrors.length > 0));
+    badge.className = 'badge badge-btn' + (hasWarnings ? ' warn' : j.mcp?.ready ? ' ok' : '');
+    badge.title = t('healthBadgeTitle');
+    badge.setAttribute('aria-label', t('healthBadgeTitle'));
+    badge.textContent =
+      (hasWarnings ? '⚠ ' : '') +
+      `${total} items` +
+      (j.mcp?.configured ? ` · ${j.mcp.ready ? t('mcpOnline') : t('mcpStandby')}` : '');
+  }
+
+  function fmtStatusTime(iso) {
+    if (!iso || iso === '—') return '—';
+    const d = new Date(iso);
+    return Number.isNaN(d.getTime()) ? String(iso) : d.toLocaleString();
+  }
+
+  function renderStatusModalContent(modalBody, j) {
+    const li = j?.localIndex || {};
+    const fts5 = j?.sqliteFts5 || {};
+    const sources = j?.sources || [];
+    const idxState = !li.enabled
+      ? t('statusIndexDisabled')
+      : li.available
+        ? t('statusIndexActive')
+        : t('statusIndexDegraded');
+    const warnings = [];
+    if (li.degradedReason) warnings.push(`[local-index] ${li.degradedReason}`);
+    for (const s of sources) {
+      for (const e of s.recentErrors || []) warnings.push(`[${s.id}] ${e}`);
+      const idxSrc = li.sources?.[s.id];
+      for (const e of idxSrc?.recentErrors || []) warnings.push(`[index:${s.id}] ${e}`);
+    }
+    if (j?.mcp?.lastError) warnings.push(`[mcp] ${j.mcp.lastError}`);
+
+    const srcRows = sources
+      .map(s => {
+        const idxSrc = li.sources?.[s.id];
+        const skipped = Number(s.skippedCount || 0) + Number(idxSrc?.skipped || 0);
+        const lastTs = idxSrc?.lastSyncAt || s.lastScanAt || '—';
+        return `<tr>
+          <td>${esc(s.label || s.id)}</td>
+          <td>${esc(String(s.count ?? 0))}${s.truncated ? ' ⚠' : ''}</td>
+          <td>${skipped > 0 ? `<span style="color:var(--warn)">${esc(String(skipped))}</span>` : '0'}</td>
+          <td style="font-family:var(--mono);font-size:11px">${esc(fmtStatusTime(lastTs))}</td>
+        </tr>`;
+      })
+      .join('');
+
+    modalBody.innerHTML = `
+      <div class="aav-status-sec" style="margin-top:0;padding-top:0;border-top:none">
+        <h4>${esc(t('statusIndexTitle'))}</h4>
+        <div class="aav-status-kv">
+          <span class="k">Status</span><span class="v">${esc(idxState)}</span>
+          <span class="k">${esc(t('statusFts5'))}</span><span class="v">${fts5.ok === false || li.fts5Supported === false ? 'unavailable' : 'available'}</span>
+          <span class="k">${esc(t('statusIndexedDocs'))}</span><span class="v">${esc(String(li.indexedDocs ?? 0))}</span>
+          <span class="k">${esc(t('statusLastSync'))}</span><span class="v">${esc(li.lastSyncAt ? fmtStatusTime(li.lastSyncAt) : t('statusNeverSynced'))}</span>
+        </div>
+        ${li.degradedReason ? `<div class="aav-status-warn">${esc(t('statusDegradedReason'))}: ${esc(li.degradedReason)}</div>` : ''}
+      </div>
+      <div class="aav-status-sec">
+        <h4>${esc(t('statusSourcesTitle'))}</h4>
+        <table class="aav-status-tbl">
+          <thead><tr>
+            <th>${esc(t('statusColSource'))}</th>
+            <th>${esc(t('statusColItems'))}</th>
+            <th>${esc(t('statusColSkipped'))}</th>
+            <th>${esc(t('statusColLastScan'))}</th>
+          </tr></thead>
+          <tbody>${srcRows || '<tr><td colspan="4">—</td></tr>'}</tbody>
+        </table>
+      </div>
+      <div class="aav-status-sec">
+        <h4>${esc(t('statusRecentWarnings'))}</h4>
+        ${warnings.length
+          ? warnings.map(w => `<div class="aav-status-err">${esc(w)}</div>`).join('')
+          : `<div style="font-size:12px;color:var(--muted)">${esc(t('statusNoWarnings'))}</div>`}
+      </div>
+    `;
+  }
+
+  async function openStatusModal() {
+    if ($('aavStatusModal')) return;
+    const wrap = document.createElement('div');
+    wrap.id = 'aavStatusModal';
+    wrap.className = 'vk-modal-backdrop';
+    wrap.innerHTML = `
+      <div class="vk-modal aav-status-modal" role="dialog" aria-modal="true" aria-label="${esc(t('statusModalTitle'))}">
+        <h3>${esc(t('statusModalTitle'))}</h3>
+        <div id="aavStatusBody"></div>
+        <div class="vk-modal-foot">
+          <button class="vk-btn" id="aavStatusRefresh" type="button">${esc(t('statusRefresh'))}</button>
+          <button class="vk-btn primary" id="aavStatusClose" type="button">${esc(t('statusClose'))}</button>
+        </div>
+      </div>
+    `;
+    document.body.appendChild(wrap);
+    const bodyEl = $('aavStatusBody');
+    if (state.health) renderStatusModalContent(bodyEl, state.health);
+
+    const doRefresh = async () => {
+      try {
+        await refreshHealth();
+        if (state.health && $('aavStatusBody')) renderStatusModalContent($('aavStatusBody'), state.health);
+      } catch (e) {
+        if (!e?.isAuth) showToast(e.message);
+      }
+    };
+    $('aavStatusRefresh').addEventListener('click', doRefresh);
+    $('aavStatusClose').addEventListener('click', () => wrap.remove());
+    wrap.addEventListener('click', ev => { if (ev.target === wrap) wrap.remove(); });
+    doRefresh();
   }
 
   async function refreshHealth() {
@@ -1798,6 +1945,7 @@
   $('btnCompare').addEventListener('click', runCompare);
   $('btnInspector').addEventListener('click', openInspector);
   $('btnReload').addEventListener('click', () => hotReloadAll());
+  $('healthBadge').addEventListener('click', openStatusModal);
   $('btnShortcuts').addEventListener('click', openShortcutsModal);
   $('btnHelp').addEventListener('click', () => {
     if (state.viewingHelp && state.prevSessionRef) {
@@ -1882,6 +2030,8 @@
       if (qm) { qm.remove(); return; }
       const km = $('aavShortcutsModal');
       if (km) { km.remove(); return; }
+      const stm = $('aavStatusModal');
+      if (stm) { stm.remove(); return; }
       const am = $('aavAuthModal');
       if (am) { am.remove(); return; }
       if (state.showInFind) { setInFindVisible(false); return; }

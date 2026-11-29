@@ -1,6 +1,6 @@
 # Agent Archive Viewer 配置与技术参考手册（Configuration & Reference Manual）
 
-> 适用版本：`v0.3.0`（Node.js `>=22.16.0`，零外部 npm 运行时依赖）
+> 适用版本：`v0.3.1`（Node.js `>=22.16.0`，零外部 npm 运行时依赖）
 > 新手 3 分钟安装启动、SSH 端口转发、Web 界面全功能导览、快捷键与排障 FAQ 请先阅读 **[用户操作手册（USER-GUIDE.md）](USER-GUIDE.md)**。
 
 ---
@@ -98,11 +98,11 @@ node bin/archive-viewer.mjs [serve] --config ./archive-viewer.local.json
 # 2. 扫描本机默认源，生成初始配置文件（权限自动设为 0600；加 --with-mcp 可顺带导入检测到的本机 MCP）
 node bin/archive-viewer.mjs init --out ./archive-viewer.local.json
 
-# 3. 诊断运行时环境（Node 版本、zstd、本地 FTS5 索引、各数据源健康计数；加 --probe-mcp 实测 MCP 握手）
+# 3. 诊断运行时环境（Node 版本、SQLite FTS5 探活、zstd、本地索引状态与降级原因、各数据源健康/跳过计数；加 --probe-mcp 实测 MCP 握手）
 node bin/archive-viewer.mjs doctor --config ./archive-viewer.local.json --probe-mcp
 
-# 4. 终端跨源快速全文搜索与脱敏导出
-node bin/archive-viewer.mjs search "关键词" --config ./archive-viewer.local.json --role assistant --regex --since 2026-01-01 --until 2026-12-31 --limit 20
+# 4. 终端跨源快速全文搜索（支持 --json 结构化输出，含 0 命中 totalHits: 0）与脱敏导出
+node bin/archive-viewer.mjs search "关键词" --config ./archive-viewer.local.json --role assistant --regex --since 2026-01-01 --until 2026-12-31 --limit 20 [--json]
 node bin/archive-viewer.mjs export t3 <thread-id> -o ./session.md
 
 # 5. 可选 MCP 检索插件向导（扫描宿主机已有配置 / 一键握手绑定 / 在线探针）
@@ -245,7 +245,7 @@ node bin/dsh-recall.mjs <session-id> --dsh-root /srv/dsh [--service dsh.service]
 | :--- | :--- | :--- |
 | `GET` | `/healthz` | 极简存活探针（免鉴权，返回 `{ ok, version }`） |
 | `POST` | `/api/auth/login` | 校验令牌并写入 `aav_token` Cookie（需 `X-Archive-Viewer-CSRF: 1`） |
-| `GET` | `/api/health` | 返回版本、本地 FTS5 索引状态、各数据源健康统计与 MCP 状态 |
+| `GET` | `/api/health` | 返回版本、SQLite FTS5 探活结果、本地索引状态（可用性/最后同步时间/降级原因）、各数据源健康与跳过告警统计及 MCP 状态 |
 | `GET` | `/api/mcp/onboarding` | 返回脱敏后的本机可复用 MCP 候选列表与一键绑定命令模板 |
 | `GET` | `/api/docs/manual` | 读取内置离线帮助文档（支持 `?doc=guide`、`?doc=manual` 或 `?doc=readme`） |
 | `POST` | `/api/admin/reload` | 重新读取启动时指定的配置文件，热刷新数据源、本地索引与 MCP 桥接（保留当前监听 `host`/`port`，需 CSRF 头） |
