@@ -1,0 +1,26 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Ensure zstd & Check Node.js (>=22.16)
+        run: |
+          node -v
+          node -e 'const [maj, min] = process.versions.node.split(".").map(Number); if (maj < 22 || (maj === 22 && min < 16)) { console.error("Requires Node.js >= 22.16.0 (unflagged node:sqlite + FTS5)"); process.exit(1); }'
+          if ! command -v zstd >/dev/null 2>&1; then
+            if [ "$(id -u)" = "0" ]; then
+              apt-get update -qq && apt-get install -y --no-install-recommends zstd
+            else
+              sudo apt-get update -qq && sudo apt-get install -y --no-install-recommends zstd
+            fi
+          fi
+          zstd --version
+      - name: Full Gate (Hygiene + Vendor SHA-256 + Unit/Doc Tests + 8-Source E2E + Tarball)
+        run: npm run check:all

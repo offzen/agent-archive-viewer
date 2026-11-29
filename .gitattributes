@@ -1,0 +1,11 @@
+* text=auto eol=lf
+public/vendor/** -text
+*.png binary
+*.jpg binary
+*.jpeg binary
+*.gif binary
+*.webp binary
+*.ico binary
+*.tgz binary
+*.zst binary
+*.zstd binary

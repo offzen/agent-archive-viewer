@@ -1,0 +1,24 @@
+# Changelog
+
+All notable changes to `agent-archive-viewer` are documented in this file.
+
+## [0.3.0] - 2026-11-29
+
+Initial public release of `agent-archive-viewer` — a zero-dependency, local-first Web workbench and CLI for searching and reading AI coding agent session archives alongside linked workspace files.
+
+### Added
+- **Zero-Dependency Standalone Runtime & Offline SPA (`bin/archive-viewer.mjs`, `lib/server.mjs`, `public/`)**:
+  - Built strictly on unflagged Node.js `>=22.16.0` standard library APIs (`node:sqlite` with FTS5, `node:http`, `node:crypto`, `node:zlib`, `node:test`) with zero runtime npm packages and `<45 MiB` typical RSS;
+  - 100% offline front-end assets (`marked`, `DOMPurify`, `highlight.js`, lazy `mermaid`) pinned via SHA-256 verification (`npm run test:vendor`), with EN/ZH bilingual UI, light/dark themes, keyboard shortcuts, and built-in offline documentation reader (`F1` / `GET /api/docs/manual?doc=guide|manual|readme`).
+- **8 Read-Only Session Source Adapters & Built-in SQLite FTS5 Indexing (`lib/sources/*.mjs`, `lib/core/local-index.mjs`)**:
+  - Native read-only SQLite FTS5 adapters for **T3 Code** (`statev2.sqlite`, `t3-context://` attachments, `t3-thread://` cross-thread links) and **DeepSeek Harness (DSH)** (multi-frame `.v4.jsonl.zstd` decoding via `zstd -dc`, `session-query.sqlite` FTS5, `cold-catalog.sqlite`, and standalone `bin/dsh-recall.mjs`);
+  - Incremental `node:sqlite` FTS5 `trigram` local cache (`~/.cache/agent-archive-viewer/search-index.sqlite`, `0600` permissions, BM25 ranking + short-CJK/regex fallback) for **Markdown**, **Claude Code**, **Codex CLI**, **Gemini CLI**, **Aider**, and **OpenCode** session archives;
+  - Cross-source unified search (`🌐 All Sources`), inclusive date-range pushdown (`Today / 7d / 30d / Custom`), role & safe-regex filtering, browser-local `⭐ Starred` bookmarks, prompt/heading outline, in-session find, and deterministic redacted Markdown export.
+- **Split Workspace File Workbench (`public/file-viewer.js`, `lib/core/fs-browser.mjs`)**:
+  - Side-by-side multi-tab drawer triggered from `file://`, absolute, or relative transcript paths (with `:line` jump), supporting 60+ syntax-highlighted languages, rendered Markdown + Mermaid, `.diff`/`.patch` hunk coloring, safe inline raster/sandboxed-SVG image preview, quick file open (`Ctrl/Cmd+K`), and one-click external IDE launch (VS Code, Cursor, Windsurf, Antigravity, Remote-SSH).
+- **Optional Protocol-Neutral MCP Search Add-on (`lib/mcp/*.mjs`)**:
+  - Works 100% standalone by default; optionally attaches [`gitea-search-mcp`](https://github.com/offzen/gitea-search-mcp) or any read-only search MCP over native `stdio` or Streamable HTTP/SSE;
+  - Direct compatibility with pasted Claude Desktop / Cursor `{ "mcpServers": { ... } }` configs, read-only host MCP candidate scanner (`mcp scan`), 1-command handshake linker (`mcp link` with trusted `.venv` auto-wiring), live config hot-reload (`POST /api/admin/reload`), 3-Way Lexical/Vector/Hybrid RRF comparison matrix, and allowlisted JSON-RPC 2.0 inspector.
+- **Defense-in-Depth Security & Cross-Platform QA Pipeline (`lib/core/security.mjs`, `lib/core/redact.mjs`, `scripts/`)**:
+  - Loopback-only (`127.0.0.1`) default bind, mandatory `timingSafeEqual` token authentication on non-loopback/Docker binds, `Host`-header DNS rebinding guard, `POST` CSRF check, strict CSP (`script-src 'self'`), `realpath` root containment, broad-root guard, isomorphic client/server path-aware credential file denylist, and 20-rule linear-time ($O(n)$) secret redaction;
+  - Non-root `Dockerfile`, L1 static invariants & commit-history hygiene gates, 8-source hermetic E2E simulation suite, cross-platform Linux / macOS / Windows CI workflows, and Sigstore-attested GitHub Release pipeline.

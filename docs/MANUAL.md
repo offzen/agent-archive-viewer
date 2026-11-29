@@ -1,0 +1,274 @@
+# Agent Archive Viewer 配置与技术参考手册（Configuration & Reference Manual）
+
+> 适用版本：`v0.3.0`（Node.js `>=22.16.0`，零外部 npm 运行时依赖）
+> 新手 3 分钟安装启动、SSH 端口转发、Web 界面全功能导览、快捷键与排障 FAQ 请先阅读 **[用户操作手册（USER-GUIDE.md）](USER-GUIDE.md)**。
+
+---
+
+## 1. 产品定位与核心设计原则
+
+`agent-archive-viewer` 是一个**本地优先（Local-First）、零运行时依赖**的只读 Web 工作台，用于将分散在不同 AI Coding Agent 中的本地会话归档与关联工作区文件统一到一个轻量界面中检索与阅读；同时提供**可选的协议中立 MCP 检索引擎插件层（Optional Add-on）**，支持按需挂载 [`gitea-search-mcp`](https://github.com/offzen/gitea-search-mcp) 或任意只读检索 MCP。
+
+核心设计遵循五项原则：
+
+1. **单运行时、本地检索自闭环**：完全基于 Node.js `>=22.16` 原生内置能力（无实验标记且内置 FTS5 的 `node:sqlite`、`node:http`、`node:crypto`、`node:test`），不安装任何外部 MCP 服务即可对全部 8 类本地数据源执行毫秒级全文检索，常驻内存通常低于 `45 MiB`。
+2. **100% 离线前端**：前端不引入构建工具链，所有第三方渲染库（`marked`、`DOMPurify`、`highlight.js`、`mermaid`）均离线打包在 `public/vendor/` 并提供 SHA-256 校验（`npm run test:vendor`），零外网 CDN 请求。
+3. **默认只读、显式扩展动作**：所有会话读取与文件浏览均为严格只读（源 SQLite 强制 `readOnly: true` + `PRAGMA query_only = ON`；本地派生缓存库仅存储脱敏文本且权限强制 `0600`）。唯一会触发外部状态的动作是可选的 DSH 冷会话唤醒钩子（`sources.dsh.recallCmd`）。
+4. **公私彻底解耦与插件中立**：仓库代码不硬编码任何个人路径、内网 IP 或特定私有仓库名；外部 MCP 作为可选高阶插件按需挂载，支持宿主机原生 `stdio`（与 Claude / Cursor / Codex 共用同一份索引）及 Streamable HTTP/SSE。
+5. **纵深安全基线**：默认仅绑定回环地址（`127.0.0.1`），非回环绑定强制开启令牌鉴权；后端响应严格 CSP（`script-src 'self'`），前端零内联脚本；文件阅读器采用 `realpath` 根边界沙箱、宽根目录守卫、路径感知敏感文件黑名单与 20 类线性时间（`O(n)`）统一脱敏规则。
+
+---
+
+## 2. 系统架构与模块分层
+
+```mermaid
+flowchart TB
+    Browser["Web SPA (public/)<br/>index.html + app.js + i18n.js + ViewerKit (file-viewer.js)<br/>Offline Vendor: marked / DOMPurify / highlight.js / lazy mermaid"]
+    Server["HTTP Server (lib/server.mjs)<br/>Loopback-first / Optional Token Auth / Strict CSP & CSRF"]
+
+    subgraph Core["核心基础与本地索引层 (lib/core/ & lib/config.mjs)"]
+        Cfg["config.mjs<br/>CLI > ENV > JSON (兼容 mcpServers) > Auto-Discovery"]
+        Idx["local-index.mjs<br/>Incremental SQLite FTS5 Trigram Cache (0600)"]
+        Sec["security.mjs<br/>Bind Policy / Bearer & Cookie Auth / CSRF / CSP"]
+        Fs["fs-browser.mjs<br/>realpath Sandbox / Broad-Root Guard / Sensitive Blocklist"]
+        Red["redact.mjs<br/>20-Rule O(n) Secret Redactor"]
+        Exp["export.mjs<br/>Deterministic Markdown Exporter"]
+    end
+
+    subgraph Sources["多数据源适配层 (lib/sources/)"]
+        Reg["index.mjs (Registry)"]
+        T3["t3-adapter.mjs<br/>node:sqlite + FTS5 + t3-context://"]
+        DSH["dsh-adapter.mjs<br/>zstd -dc + session-query.sqlite FTS5 + Recall Hook"]
+        MD["markdown-adapter.mjs<br/>YAML Frontmatter + Local FTS5"]
+        CC["claude-codex-adapter.mjs & extra-agents-adapter.mjs<br/>Claude / Codex / Gemini / Aider / OpenCode + Local FTS5"]
+    end
+
+    subgraph MCP["可选 MCP 检索插件层 (lib/mcp/ — Optional Add-on)"]
+        Bridge["bridge.mjs & http-bridge.mjs<br/>Stdio + Streamable HTTP/SSE + Read-Only Allowlist"]
+        Onb["onboarding.mjs<br/>Host Client Auto-Scan + mcp link Handshake Probe"]
+        Prof["profiles.mjs<br/>generic-search + gitea-search v2/v2.1 + argMap"]
+        Cmp["compare.mjs<br/>JSON / Resource / Bullet / Grep Parser + 3-Way RRF Matrix"]
+    end
+
+    Browser <-->|"REST API + Static Assets"| Server
+    Server --> Core
+    Server --> Reg
+    Reg --> T3 & DSH & MD & CC
+    MD & CC --> Idx
+    Server -.->|"按需启用"| Bridge & Onb & Cmp
+    Bridge --> Prof
+    T3 & DSH & MD & CC & Idx & Fs & Exp --> Red
+```
+
+### 关键目录与职责
+
+| 路径 | 职责说明 |
+| :--- | :--- |
+| `bin/archive-viewer.mjs` | 统一 CLI 入口，提供 `serve`、`init`、`search`、`export`、`doctor`、`mcp (scan\|link\|probe)` 六类子命令 |
+| `bin/dsh-recall.mjs` | 独立内置的 DSH 冷会话唤醒脚本（零私有硬编码，支持 `--dsh-root` / `--service` / `--restart` / `--json`） |
+| `lib/config.mjs` | 配置加载器，处理 `~` 展开、多级优先级合并、安全自动探测以及 Claude/Cursor `mcpServers` JSON 直接兼容 |
+| `lib/core/local-index.mjs` | 基于内置 `node:sqlite` 的增量本地 FTS5（`trigram`）检索缓存库，按 `(mtimeMs, sizeBytes)` 增量同步脱敏全文 |
+| `lib/server.mjs` | 无依赖 HTTP 服务，承载静态资源、跨源检索、日期过滤、安全图片流、MCP 插件引导与配置热重载 |
+| `lib/core/security.mjs` | 绑定策略校验、时序安全（`timingSafeEqual`）令牌校验、CSRF/Origin 校验与 CSP 响应头 |
+| `lib/core/fs-browser.mjs` | 只读目录浏览、安全文本/Diff 读取器与安全图片/SVG 流式读取器（支持 60+ 扩展名语言高亮映射） |
+| `lib/core/redact.mjs` | 20 类统一凭证/私钥线性时间脱敏引擎（兼容 JSON 转义引号，保留 40 位 Git SHA 与数值计数不误伤） |
+| `lib/sources/*.mjs` | 8 类数据源适配器（T3 / DSH / Markdown / Claude / Codex / Gemini / Aider / OpenCode） |
+| `lib/mcp/*.mjs` | 协议中立的 stdio / HTTP MCP 桥接、工具/参数自适应 Profile、多格式结果解析器与本机客户端配置扫描器 |
+
+---
+
+## 3. 配置体系与 CLI 使用指南
+
+### 3.1 配置优先级
+
+从高到低依次覆盖：
+
+1. **编程调用参数**（`createArchiveViewerServer(options)`）
+2. **CLI 命令行参数**（如 `--port 3085`、`--t3-db ...`、`--index-db ...`）
+3. **环境变量**（如 `PORT`、`ARCHIVE_VIEWER_CONFIG`、`ARCHIVE_VIEWER_TOKEN`）
+4. **JSON 配置文件**（通过 `--config <path>` 或 `ARCHIVE_VIEWER_CONFIG` 指定；直接兼容粘贴 `{ "mcpServers": { ... } }`）
+5. **安全自动探测**（未设置 `--no-auto-discover` 时，自动探测 `~/.t3/userdata/statev2.sqlite`、`~/.claude/projects`、`~/.codex/sessions`、`~/.gemini/tmp` 与 OpenCode 会话目录，并默认启用 `~/.cache/agent-archive-viewer/search-index.sqlite` 增量全文缓存）
+
+### 3.2 CLI 子命令
+
+```bash
+# 1. 启动 Web 工作台（默认子命令 serve，无需配置 MCP 即可完整使用）
+node bin/archive-viewer.mjs [serve] --config ./archive-viewer.local.json
+
+# 2. 扫描本机默认源，生成初始配置文件（权限自动设为 0600；加 --with-mcp 可顺带导入检测到的本机 MCP）
+node bin/archive-viewer.mjs init --out ./archive-viewer.local.json
+
+# 3. 诊断运行时环境（Node 版本、zstd、本地 FTS5 索引、各数据源健康计数；加 --probe-mcp 实测 MCP 握手）
+node bin/archive-viewer.mjs doctor --config ./archive-viewer.local.json --probe-mcp
+
+# 4. 终端跨源快速全文搜索与脱敏导出
+node bin/archive-viewer.mjs search "关键词" --config ./archive-viewer.local.json --role assistant --regex --since 2026-01-01 --until 2026-12-31 --limit 20
+node bin/archive-viewer.mjs export t3 <thread-id> -o ./session.md
+
+# 5. 可选 MCP 检索插件向导（扫描宿主机已有配置 / 一键握手绑定 / 在线探针）
+node bin/archive-viewer.mjs mcp scan [--json]
+node bin/archive-viewer.mjs mcp link ~/gitea-search-mcp --mirror-root /srv/gitea-mirror --owners my-org [--no-probe] --config ./archive-viewer.local.json
+node bin/archive-viewer.mjs mcp probe --config ./archive-viewer.local.json
+
+# 6. 独立 DSH 冷归档会话唤醒脚本
+node bin/dsh-recall.mjs <session-id> --dsh-root /srv/dsh [--service dsh.service] [--restart] [--json]
+```
+
+### 3.3 常用 CLI 参数与环境变量对照
+
+| CLI 参数 | 对应环境变量 | JSON 配置键 | 默认值 / 说明 |
+| :--- | :--- | :--- | :--- |
+| `--config <path>` | `ARCHIVE_VIEWER_CONFIG` | — | JSON 配置文件路径（支持原生格式或 `mcpServers` 格式） |
+| `--host <addr>` | `HOST` | `host` | `127.0.0.1` |
+| `--port <num>` | `PORT` | `port` | `3080` |
+| `--ssh-host <alias>` | `VIEWER_SSH_HOST` | `sshHost` | 外部编辑器 Remote-SSH 默认主机别名 |
+| `--auth-token <tok>` | `ARCHIVE_VIEWER_TOKEN` | `authToken` | 空（非回环绑定或容器 `HOST=0.0.0.0` 时必填） |
+| `--allow-insecure-lan` | `ARCHIVE_VIEWER_ALLOW_INSECURE_LAN=1` | `allowInsecureLan` | `false`（显式豁免非回环无令牌限制） |
+| — | `VIEWER_MAX_FILE_BYTES` | `maxFileBytes` | `2097152`（单次只读文本/代码预览上限，默认 `2 MiB`） |
+| — | `VIEWER_MAX_IMAGE_BYTES` | `maxImageBytes` | `10485760`（单次图片/SVG 预览上限，默认 `10 MiB`） |
+| `--only <list>` / `--source <id>` | `ARCHIVE_VIEWER_ONLY` | — | 逗号分隔启用子集，如 `t3,dsh,markdown` |
+| `--role <role>` | — | — | CLI `search` 按消息角色（如 `user` / `assistant`）过滤 |
+| `--regex` | — | — | CLI `search` 启用安全正则表达式匹配（内置长度与嵌套量词 ReDoS 校验） |
+| `--since <YYYY-MM-DD>` | — | — | CLI `search` 起始日期/ISO 时间过滤（闭区间） |
+| `--until <YYYY-MM-DD>` | — | — | CLI `search` 结束日期/ISO 时间过滤（闭区间） |
+| `--limit <num>` | — | — | CLI `search` 每个数据源返回上限（默认 `20`） |
+| `-o <path>` / `--out <path>` | — | — | `init` / `export` / `mcp link` 输出文件路径（权限强制 `0600`） |
+| `--t3-db <path>` | `T3_STATE_DB` | `sources.t3.dbPath` | 自动探测 `~/.t3/userdata/statev2.sqlite` |
+| `--dsh-root <path>` | `DSH_ROOT` | `sources.dsh.root` | DSH 实例根目录（自动挂载 `state/.dsh/session-query.sqlite` 只读 FTS5） |
+| `--dsh-recall <path>` | `RECALL_BIN` | `sources.dsh.recallCmd` | 可选 DSH 冷会话唤醒脚本路径 |
+| —（`dsh-recall --service`） | `DSH_SERVICE_NAME` | `sources.dsh.serviceName` | DSH 冷会话 `recall --restart` 时关联重启的 systemd 服务名 |
+| `--md-dir <path>` | `ARCHIVE_MD_DIRS` | `sources.markdown.dirs` | Markdown 归档目录（CLI 可重复传参，ENV 逗号分隔） |
+| `--claude-dir <path>` | `CLAUDE_PROJECTS_DIR` | `sources.claude.dir` | 自动探测 `~/.claude/projects` |
+| `--codex-dir <path>` | `CODEX_SESSIONS_DIR` | `sources.codex.dir` | 自动探测 `~/.codex/sessions` |
+| `--gemini-dir <path>` | `GEMINI_SESSIONS_DIR` | `sources.gemini.dir` | 自动探测 `~/.gemini/tmp` |
+| `--aider-dir <path>` | `AIDER_DIRS` | `sources.aider.dirs` | 扫描 `.aider.chat.history.md` 的仓库根目录（可重复） |
+| `--opencode-dir <path>` | `OPENCODE_SESSIONS_DIR` | `sources.opencode.dir` | 自动探测 `~/.local/share/opencode/storage/session` |
+| `--root <path>` | `VIEWER_FILE_ROOTS` | `workspaceRoots` | 额外允许的只读工作区根目录 |
+| `--index-db <path>` | `ARCHIVE_VIEWER_INDEX_DB` | `indexDbPath` | 默认 `~/.cache/agent-archive-viewer/search-index.sqlite` |
+| `--no-local-index` | `ARCHIVE_VIEWER_NO_LOCAL_INDEX=1` | `localIndex: false` | 关闭本地派生 SQLite FTS5 索引（回退实时文件扫描） |
+| `--mcp-cmd <cmd>` | `MCP_CMD` / `MCP_BIN` | `mcp.command` | 可选只读 stdio MCP Server 启动命令 |
+| `--mcp-arg <arg>` | `MCP_ARGS_JSON` | `mcp.args` | 可重复传参追加 stdio MCP 启动参数 |
+| `--mcp-url <url>` | `MCP_URL` | `mcp.url` | 可选只读 Streamable HTTP / SSE MCP 地址 |
+| `--mcp-header <K:V>` | `MCP_HEADERS_JSON` | `mcp.headers` | 可重复传参为 `--mcp-url` 注入请求头 |
+| `--mcp-profile <name>` | `MCP_PROFILE` | `mcp.profile` | `auto` / `generic-search` / `gitea-search-v2` / `gitea-search-v2.1` / 自定义 ID |
+| `--mirror-root <dir>` | — | `mcp.env.GITEA_MIRROR_ROOT` | `mcp link` 时写入本地 Git/Forgejo 裸镜像根目录 |
+| `--owners <org1,org2>` | — | `mcp.env.GITEA_OWNERS` | `mcp link` 时写入允许检索的组织/用户列表（逗号分隔） |
+| `--probe-mcp` | — | — | `doctor` 子命令执行实时 MCP 握手探测 |
+| `--no-probe` | — | — | `mcp link` 写入配置时跳过实时 MCP 握手校验 |
+| `--with-mcp` | — | — | `init` 生成配置时自动导入首个检测到的宿主机 MCP 候选 |
+| `--json` | — | — | `mcp scan`（及 `dsh-recall`）输出结构化 JSON |
+| `--no-auto-discover` | `ARCHIVE_VIEWER_NO_AUTODISCOVER=1` | `disableAutoDiscovery` | `false`（隔离沙箱/测试环境下关闭默认 `$HOME` 探测） |
+| `-v` / `--version` | — | — | 输出当前版本号 |
+| `-h` / `--help` | — | — | 输出命令行帮助说明 |
+
+### 3.4 容器（Docker）与 Systemd 常驻部署
+
+- **Docker 容器运行**（`Dockerfile` 默认以非特权 `USER node` 运行并设置 `ENV HOST=0.0.0.0`；按非回环强制鉴权策略，必须提供 `ARCHIVE_VIEWER_TOKEN`）：
+  ```bash
+  docker build -t agent-archive-viewer .
+  docker run --rm -p 127.0.0.1:3080:3080 \
+    -e ARCHIVE_VIEWER_TOKEN="replace-with-strong-token" \
+    -v "$HOME/.claude/projects:/data/claude:ro" \
+    agent-archive-viewer --no-auto-discover --claude-dir /data/claude
+  ```
+- **Systemd 守护进程**：参考 `examples/archive-viewer.service`（默认监听 `127.0.0.1:3080`、限制 `MemoryMax=256M` 与 `NoNewPrivileges=yes`），配合 SSH 本地端口转发即可免公网暴露安全访问。
+
+---
+
+## 4. 数据源适配能力矩阵
+
+| 数据源 | ID | 底层读取方式 | 本地检索引擎 | 角色过滤 | 正则搜索 | 分组维度 | 特色能力 |
+| :--- | :--- | :--- | :--- | :---: | :---: | :--- | :--- |
+| **T3 Code** | `t3` | `node:sqlite` 只读打开 `statev2.sqlite` | 原生 FTS5 `trigram` + 短词 `LIKE` / Regex 回退 | 支持 | 支持 | T3 项目 | 自动过滤 subagent；解析 `t3-context://` 本地附件；支持 `t3-thread://` 跨会话跳转 |
+| **DSH Sessions** | `dsh` | 扫描 `hot` + `cold-vault`；`zstd -dc` 解码多帧 `.v4.jsonl.zstd` | 只读挂载 `session-query.sqlite` (`persisted_docs` FTS5) + `cold-catalog.sqlite` + 元数据兜底 | 支持（有 `session-query.sqlite` 时） | 不支持 | Hot Tier / Cold Vault | 严格 `MATCH` 驱动避免虚拟表全表扫描；支持 `HOT`/`COLD` 标记与冷会话一键唤醒 |
+| **Markdown Archives** | `markdown` | 递归扫描本地 `.md/.markdown/.mdx` 目录 | 增量本地 FTS5 `trigram`（BM25 排序）+ 短词 `LIKE` / Regex 回退 | 支持（启用本地索引时） | 支持 | YAML `project` 字段或目录名 | 自动解析 YAML Frontmatter；多轮 `## user` / `## assistant` 自动按气泡渲染；索引模式下上限提升至 `8,000` 文件 |
+| **Claude Code** | `claude` | 递归扫描 `~/.claude/projects/**/*.jsonl` | 增量本地 FTS5 `trigram` + Regex 回退 | 支持 | 支持 | 工作区目录名 | 自动跳过 `isSidechain` 旁路记录，自动提取 `cwd` 注册为工作区根；索引模式下上限 `4,000` 文件 |
+| **Codex CLI** | `codex` | 递归扫描 `~/.codex/sessions/**/*.jsonl` | 增量本地 FTS5 `trigram` + Regex 回退 | 支持 | 支持 | 工作区目录名 | 解析 `session_meta` 与 `response_item(message)`，过滤 `developer` 系统提示 |
+| **Gemini CLI** | `gemini` | 递归扫描 `~/.gemini/tmp/**/chats/session-*.json` | 增量本地 FTS5 `trigram` + Regex 回退 | 支持 | 支持 | 工作区/目录名 | 兼容 `user` / `gemini` / `model` 角色与 `parts` 数组 |
+| **Aider** | `aider` | 扫描配置目录下的 `.aider.chat.history.md` | 增量本地 FTS5 `trigram` + Regex 回退 | 支持 | 支持 | 仓库目录名 | 自动将 `# aider chat started` 与 `#### ` 提问切分为结构化对话轮次 |
+| **OpenCode** | `opencode` | 递归扫描 `~/.local/share/opencode/storage/session/**/*.json` | 增量本地 FTS5 `trigram` + Regex 回退 | 支持 | 支持 | 工作区目录名 | 读取标准 JSON 会话记录与工作区目录 |
+
+---
+
+## 5. 可选高阶插件（MCP Search Add-on）接入与协议中立适配
+
+### 5.1 为什么推荐宿主机原生 `stdio` 接入（而非 Docker Compose）？
+
+`agent-archive-viewer` 的分屏代码阅读与外部 IDE 深链依赖宿主机真实路径坐标系，且 Claude Desktop、Cursor、Codex 等客户端均在宿主机以原生 `stdio` 运行 MCP。通过原生 `stdio` 绑定 `gitea-search-mcp`：
+- **一次安装、四端共享**：Claude、Cursor、Codex 与 Archive Viewer 共享同一份本地裸镜像与 FTS5 索引库，零重复部署；
+- **零网络暴露面**：`stdio` 子进程不监听任何 TCP 端口；
+- **零手动重启**：以 `--config ./archive-viewer.local.json` 启动服务后，运行 `archive-viewer mcp link ... --config ./archive-viewer.local.json`，在浏览器点击顶栏 `🔄`（或引导页的「立即检测并热加载」按钮）即可在线激活（`host`/`port` 监听变更除外）。
+
+### 5.2 三种接入方式
+
+1. **自动扫描并复用宿主机已有客户端配置**：
+   ```bash
+   node bin/archive-viewer.mjs mcp scan
+   node bin/archive-viewer.mjs mcp link --config ./archive-viewer.local.json
+   ```
+   自动只读检测 `~/.cursor/mcp.json`、`~/.claude.json`、Claude Desktop 配置及 `~/gitea-search-mcp` 目录，完成 `initialize` + `tools/list` 握手校验后写入 `0600` 配置文件。
+2. **直接粘贴 `mcpServers` 标准片段**：
+   在 `archive-viewer.local.json` 中可直接粘贴主流客户端格式（见 `examples/mcp-claude-compat.json`；Viewer 配置加载器对 `mcp.command`、`mcp.args` 及 `mcpServers` 中的 `~/` 路径均支持自动展开，若需同时粘贴至 Claude Desktop / Cursor 建议使用绝对路径）：
+   ```json
+   {
+     "mcpServers": {
+       "gitea-search": {
+         "command": "node",
+         "args": ["/path/to/gitea-search-mcp/bin/mcp-server"],
+         "env": { "GITEA_MIRROR_ROOT": "/srv/gitea-mirror" }
+       }
+     }
+   }
+   ```
+3. **对接任意第三方只读检索 MCP（协议中立 `generic-search` 与 `argMap`）**：
+   - 当 `profile: "auto"` 连接非 `gitea-search-mcp` 服务时，桥接层会自动根据 `tools/list` 的 `inputSchema` 推断查询参数名（如 `query` / `q` / `pattern`）、条数上限参数名（如 `max_results` / `limit` / `top_k`）以及文档读取参数（`{ repo, path }` 或 `{ uri }`），并自动拦截任何包含 `delete/write/create/update/sync/exec` 的非只读工具。
+   - 结果解析器（`lib/mcp/compare.mjs`）按序兼容：**MCP `structuredContent` / JSON 数组** → **`resource` / `resource_link` 块** → **`gitea-search-mcp` 列表与 `git-grep` 行** → **Markdown 链接列表与单篇 Markdown 兜底渲染**。
+   - 如需精细指定参数名映射，可在 `customProfile.argMap` 中声明：
+     ```json
+     {
+       "mcp": {
+         "url": "http://127.0.0.1:8787/mcp",
+         "customProfile": {
+           "id": "my-rag",
+           "map": { "docs": "query_knowledge", "read": "fetch_doc" },
+           "argMap": { "queryParam": "q", "limitParam": "top_k", "docUriParam": "uri", "preferUriRead": true }
+         }
+       }
+     }
+     ```
+
+---
+
+## 6. HTTP API 速查表
+
+| 方法 | 路径 | 说明 |
+| :--- | :--- | :--- |
+| `GET` | `/healthz` | 极简存活探针（免鉴权，返回 `{ ok, version }`） |
+| `POST` | `/api/auth/login` | 校验令牌并写入 `aav_token` Cookie（需 `X-Archive-Viewer-CSRF: 1`） |
+| `GET` | `/api/health` | 返回版本、本地 FTS5 索引状态、各数据源健康统计与 MCP 状态 |
+| `GET` | `/api/mcp/onboarding` | 返回脱敏后的本机可复用 MCP 候选列表与一键绑定命令模板 |
+| `GET` | `/api/docs/manual` | 读取内置离线帮助文档（支持 `?doc=guide`、`?doc=manual` 或 `?doc=readme`） |
+| `POST` | `/api/admin/reload` | 重新读取启动时指定的配置文件，热刷新数据源、本地索引与 MCP 桥接（保留当前监听 `host`/`port`，需 CSRF 头） |
+| `GET` | `/api/sources` | 返回已激活数据源列表与能力声明 |
+| `GET` | `/api/search` | 跨全部已激活数据源并行搜索（支持 `q`、`role`、`regex`、`since`、`until`、`limit`） |
+| `GET` | `/api/sources/:id/groups` | 获取指定数据源的分组统计 |
+| `GET` | `/api/sources/:id/sessions` | 列出或检索会话 |
+| `GET` | `/api/sources/:id/sessions/:sid` | 读取单条会话完整消息（已脱敏） |
+| `GET` | `/api/sources/:id/sessions/:sid/export.md` | 下载脱敏 Markdown 导出文件 |
+| `POST` | `/api/sources/:id/recall` | 触发 DSH 冷会话唤醒钩子（需 CSRF 头） |
+| `GET` | `/api/fs/roots` | 获取当前允许访问的安全工作区根目录列表 |
+| `GET` | `/api/fs/tree?path=...&filter=...` | 浏览目录或递归按文件名片段过滤 |
+| `GET` | `/api/fs/file?path=...` | 安全读取单个文本/代码/Markdown/Diff 文件元信息与内容 |
+| `GET` | `/api/fs/raw?path=...` | 安全读取白名单目录内图片/SVG 原始字节（SVG 强制 `sandbox` CSP） |
+| `GET` | `/api/mcp/search` | 执行单路 MCP 检索 |
+| `GET` | `/api/mcp/compare` | 并行执行三路对比并返回 RRF 诊断矩阵 |
+| `GET` | `/api/mcp/doc` | 通过 MCP 读取远端文档（支持 `repo+path` 或 `uri`，支持回退本地 DSH 会话） |
+| `POST` | `/api/mcp/call` | 白名单只读 MCP `tools/call` 调试接口（需 CSRF 头） |
+
+---
+
+## 7. 安全模型与实现边界
+
+1. **网络与浏览器防护**：默认回环 `127.0.0.1`；非回环强制 `--auth-token`（`timingSafeEqual` 校验，HTTPS/反向代理下自动附加 `Secure` Cookie 属性）；全局严格 CSP（`script-src 'self'`）、`POST` CSRF 头校验，以及外部 IDE 深链 URI 协议白名单与 POSIX Shell 单引号转义。
+2. **文件沙箱与全链路脱敏**：每次访问先执行 `fs.realpathSync` 校验根边界；`BROAD_ROOTS` 拒绝 `/`、`/root`、`/home`、`/Users`、`$HOME` 等宽目录；前后端同步实施路径感知敏感文件拦截（覆盖 `.env*` 但放行 `.env.example` / `*.sample` 安全模板，拦截 `*.key`、`*.pem`、`*.tfvars`、`*.local.json`、`.mcp.json`、`claude_desktop_config.json`、`.kube/config`、`.aws/credentials`、`.docker/config.json`、`.ssh/config`、`service-account*.json`、`auth.json`、`credentials.json`、`settings.json`、`statev2.sqlite`、`.npmrc`、`.git-credentials` 及含 POSIX `\` / `\n` 的变体文件名）强制返回 `403`；所有会话正文、会话标题、Markdown 导出 Frontmatter、工作区文本读取、本地派生索引以及 MCP 检索/文档/调试返回文本均经过线性时间统一脱敏（支持带引号及内部 `\"` 转义的 JSON/YAML 键值脱敏，同时保留 40 位 Git SHA 与数值型 Token 计数不误伤）。
+3. **DSH 冷归档边界说明**：本地 DSH 检索优先查询 `state/.dsh/session-query.sqlite`（覆盖活跃热会话全文）与 `cold-catalog.sqlite` 摘要，仍不会在单次请求中实时解压上千个冷归档 `.v4.jsonl.zstd`；如需跨全量历史冷归档与多 Git 仓库做中文分词或语义召回，请通过 `🔌 扩展检索` 挂载 `gitea-search-mcp`。

@@ -1,0 +1,65 @@
+{
+  "name": "agent-archive-viewer",
+  "version": "0.3.0",
+  "type": "module",
+  "description": "Zero-dependency local-first Web workbench for AI coding agent session archives (T3 Code, DSH, Claude Code, Codex CLI, Gemini CLI, Aider, OpenCode, Markdown) with built-in SQLite FTS5 indexing, split workspace code/MD/image/diff viewing, and optional MCP hybrid search add-on.",
+  "license": "Apache-2.0",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/offzen/agent-archive-viewer.git"
+  },
+  "homepage": "https://github.com/offzen/agent-archive-viewer#readme",
+  "bugs": {
+    "url": "https://github.com/offzen/agent-archive-viewer/issues"
+  },
+  "main": "lib/server.mjs",
+  "exports": {
+    ".": "./lib/server.mjs",
+    "./config": "./lib/config.mjs"
+  },
+  "bin": {
+    "agent-archive-viewer": "bin/archive-viewer.mjs",
+    "archive-viewer": "bin/archive-viewer.mjs",
+    "dsh-recall": "bin/dsh-recall.mjs"
+  },
+  "files": [
+    "bin/*.mjs",
+    "lib/**/*.mjs",
+    "public/**/*",
+    "examples/*",
+    "docs/*.md",
+    "README.md",
+    "CHANGELOG.md",
+    "THIRD_PARTY_NOTICES.md",
+    "LICENSE"
+  ],
+  "scripts": {
+    "start": "node bin/archive-viewer.mjs",
+    "test": "node --test test/*.test.mjs",
+    "test:hygiene": "node scripts/check-hygiene.mjs && node scripts/check-static-invariants.mjs",
+    "test:vendor": "node scripts/verify-vendor.mjs",
+    "test:docs": "node --test test/doc-alignment.test.mjs",
+    "sim:setup": "node scripts/setup-sim-env.mjs",
+    "test:e2e": "node scripts/run-functional-e2e.mjs",
+    "check": "node scripts/check-hygiene.mjs && node scripts/check-static-invariants.mjs && node scripts/verify-vendor.mjs && node --test test/*.test.mjs",
+    "check:all": "node scripts/check-hygiene.mjs && node scripts/check-static-invariants.mjs && node scripts/verify-vendor.mjs && node --test test/*.test.mjs && node scripts/run-functional-e2e.mjs"
+  },
+  "keywords": [
+    "ai-agent",
+    "session-archive",
+    "archive-viewer",
+    "sqlite-fts5",
+    "mcp",
+    "mcp-inspector",
+    "hybrid-search",
+    "rrf",
+    "t3-code",
+    "claude-code",
+    "codex",
+    "deepseek-harness",
+    "markdown-viewer"
+  ],
+  "engines": {
+    "node": ">=22.16.0"
+  }
+}

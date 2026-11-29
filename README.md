@@ -1,0 +1,92 @@
+# agent-archive-viewer
+
+[![License](https://img.shields.io/badge/License-Apache--2.0-C21325)](LICENSE)
+[![CI](https://github.com/offzen/agent-archive-viewer/actions/workflows/ci.yml/badge.svg)](https://github.com/offzen/agent-archive-viewer/actions/workflows/ci.yml)
+[![Version](https://img.shields.io/badge/Version-v0.3.0-blue)](CHANGELOG.md)
+[![Node](https://img.shields.io/badge/Node-%3E%3D22.16.0-success)](package.json)
+[![Dependencies](https://img.shields.io/badge/Dependencies-0-brightgreen)](package.json)
+
+Zero-dependency, local-first Web workbench and CLI for browsing and full-text searching **AI coding agent session archives**, reading linked **workspace Markdown, code, Diff & image files** side-by-side, with an **optional MCP repository & hybrid search add-on**.
+
+## Key Features
+
+- **Zero npm Runtime Dependencies**: Pure Node.js `>=22.16.0` ESM (unflagged built-in `node:sqlite` with FTS5, `node:http`, `node:test`), `<45 MiB` RAM, 100% offline front-end assets (GFM, syntax highlighting `highlight.js 11.12.0`, `DOMPurify 3.5.0`, lazy Mermaid `11.4.1`).
+- **Self-Contained Multi-Source Session Adapters & Built-in SQLite FTS5**:
+  - **T3 Code** (`statev2.sqlite` read-only with FTS5 trigram + CJK/regex fallback, `t3-context://` attachment resolution, `t3-thread://` cross-thread navigation).
+  - **DeepSeek Harness (DSH)** (hot + cold `.v4.jsonl.zstd` multi-frame decoding via `zstd -dc`, read-only `session-query.sqlite` FTS5 full-text search, optional `cold-catalog.sqlite`, and standalone `bin/dsh-recall.mjs`).
+  - **Markdown, Claude Code, Codex CLI, Gemini CLI, Aider & OpenCode** (read-only local transcript adapters backed by an automatic incremental SQLite FTS5 `trigram` local cache `~/.cache/agent-archive-viewer/search-index.sqlite`).
+  - **Cross-Source Search, Date-Range Filters & Local Bookmarks** (`🌐 All Sources` unified search, `Today / 7d / 30d / Custom` date filters, browser-persisted `⭐ Starred` bookmarks, session outline & in-session find).
+- **Split Workspace Markdown, Code, Diff & Image Viewer (`ViewerKit`)**:
+  - Clickable `file://`, absolute, and relative `.md`/code links inside transcripts and documents;
+  - Multi-tab drawer, drag-to-resize split view, in-file search & line jump, word wrap, Diff/Patch line coloring, safe inline Image/SVG preview (with sandboxed SVG CSP), keyboard shortcuts (`/` / `Ctrl+K` / `Ctrl+Shift+F` / `[` / `F1` / `?`), light/dark theme, EN/ZH toggle, built-in offline User Guide (`📖 Help`), and one-click external IDE launch.
+- **Security by Default**:
+  - Loopback-only (`127.0.0.1`) by default; non-loopback binds (including Docker `HOST=0.0.0.0`) require `--auth-token` / `ARCHIVE_VIEWER_TOKEN` (`timingSafeEqual` + `HttpOnly; SameSite=Strict` cookies with automatic `Secure` over HTTPS);
+  - Strict `Content-Security-Policy` (`script-src 'self'`), Host-header DNS rebinding guard on loopback, CSRF/Origin guard on `POST`, `realpath` root sandbox, broad-root guard (never exposes `/` or `$HOME`), synchronized client/server path-aware sensitive denylist (blocks `*.local.json`, `.mcp.json`, `claude_desktop_config.json`, `.kube/config`, `.aws/credentials`, `.docker/config.json`, `.ssh/*`, `service-account*.json`, `.env*`, `.npmrc`, `.git-credentials`, `*.tfvars`, shell histories, and SSH/TLS keys; allows safe `.env.example` / `*.sample` templates), and unified linear-time secret redaction across transcripts, titles, JSON/YAML configs, Markdown exports, and MCP tool responses.
+
+## Quick Start (Standalone Core)
+
+Requirements: **Node.js `>=22.16.0`** (no `npm install` needed; install `zstd` CLI only if reading DSH `.v4.jsonl.zstd` archives).
+
+```bash
+git clone https://github.com/offzen/agent-archive-viewer.git
+cd agent-archive-viewer
+
+# Auto-discover local sources (~/.t3, ~/.claude, ~/.codex, ~/.gemini, OpenCode) and listen on 127.0.0.1:3080
+node bin/archive-viewer.mjs
+
+# Generate a starter config (0600) and run with --config so live 🔄 hot-reload tracks config edits
+# (changing listener host/port requires a process restart)
+node bin/archive-viewer.mjs init --out ./archive-viewer.local.json
+node bin/archive-viewer.mjs --config ./archive-viewer.local.json
+
+# Run diagnostics / CLI full-text search & redacted export
+node bin/archive-viewer.mjs doctor --config ./archive-viewer.local.json
+node bin/archive-viewer.mjs search "hybrid search" --config ./archive-viewer.local.json
+```
+
+Running on a remote dev server? Keep the default `127.0.0.1:3080` bind and forward over SSH (`ssh -N -L 3080:127.0.0.1:3080 my-dev-host`), or run in Docker with mandatory token authentication:
+
+```bash
+docker build -t agent-archive-viewer .
+docker run --rm -p 127.0.0.1:3080:3080 -e ARCHIVE_VIEWER_TOKEN="replace-with-strong-token" \
+  -v "$HOME/.claude/projects:/data/claude:ro" agent-archive-viewer --no-auto-discover --claude-dir /data/claude
+```
+
+## 🔌 Optional Companion Add-on: Repository & Hybrid Search (MCP)
+
+`agent-archive-viewer` works **100% standalone** with zero external MCP servers. When you want cross-repo Git/Forgejo bare-mirror search, Chinese Jieba tokenization, or Hybrid Vector RRF diagnostics, attach [`gitea-search-mcp`](https://github.com/offzen/gitea-search-mcp) (or any protocol-neutral read-only search MCP over native `stdio` or Streamable HTTP/SSE):
+
+| Capability | Core Standalone | Core + `gitea-search-mcp` Add-on |
+| :--- | :---: | :---: |
+| Local T3 / DSH / Claude / Codex / Gemini / Aider / OpenCode / Markdown full-text search | ✅ Built-in (`node:sqlite` FTS5) | ✅ |
+| Split workspace code / Markdown / Diff / Image reader & IDE deep links | ✅ Built-in | ✅ |
+| Multi-repo Git / Forgejo bare-mirror `git grep` across all branches | — | ✅ |
+| Chinese `Jieba` + SQLite FTS5 & Cold Session Archive repository search | — | ✅ |
+| 3-Way Lexical vs Semantic Vector vs Hybrid RRF Matrix & JSON-RPC Inspector | — | ✅ |
+
+```bash
+# 1. Scan if Cursor / Claude Desktop / local ~/gitea-search-mcp is already installed on your machine
+node bin/archive-viewer.mjs mcp scan
+
+# 2. Verify JSON-RPC handshake and link into your config in one command (native stdio)
+node bin/archive-viewer.mjs mcp link ~/gitea-search-mcp --mirror-root /srv/gitea-mirror --owners my-org --config ./archive-viewer.local.json
+
+# Or paste standard Claude / Cursor { "mcpServers": { ... } } JSON into ./archive-viewer.local.json;
+# when launched with --config ./archive-viewer.local.json, click 🔄 in the UI to hot-reload without restarting!
+```
+
+## Documentation & Verification
+
+- **[User Guide — Getting Started, Web UI Tour & FAQ](docs/USER-GUIDE.md)** (Built-in Web `📖 Help` / `F1`)
+- **[Configuration, CLI, Adapter Matrix & API Reference](docs/MANUAL.md)**
+- **[Security Policy](SECURITY.md)** · **[Contributing](CONTRIBUTING.md)** · **[Changelog](CHANGELOG.md)** · **[Third-Party Notices](THIRD_PARTY_NOTICES.md)**
+- Maintainer Docs: **[Testing & Simulation QA Guide](https://github.com/offzen/agent-archive-viewer/blob/main/docs/dev/TESTING.md)** · **[Release & Provenance Guide](https://github.com/offzen/agent-archive-viewer/blob/main/docs/dev/RELEASE.md)**
+
+```bash
+# Static hygiene + vendor SHA-256 + unit/doc-contract tests + full 8-source E2E + tarball check
+npm run check:all
+```
+
+## License
+
+Apache-2.0 — see [LICENSE](LICENSE) and [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).

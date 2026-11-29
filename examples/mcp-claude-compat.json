@@ -1,0 +1,14 @@
+{
+  "host": "127.0.0.1",
+  "port": 3080,
+  "mcpServers": {
+    "gitea-search": {
+      "command": "node",
+      "args": ["/path/to/gitea-search-mcp/bin/mcp-server"],
+      "env": {
+        "GITEA_MIRROR_ROOT": "/srv/gitea-mirror",
+        "GITEA_OWNERS": "my-org"
+      }
+    }
+  }
+}

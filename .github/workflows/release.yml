@@ -1,0 +1,128 @@
+name: Release & Provenance
+
+on:
+  push:
+    tags:
+      - 'v*'
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  preflight:
+    name: Verify Tag Metadata & Public Hygiene
+    if: github.server_url == 'https://github.com'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Checkout tag with full history
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Set up Node.js 22
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+
+      - name: Verify version metadata, CHANGELOG, vendor SHA-256 & full history hygiene
+        shell: bash
+        run: |
+          set -euo pipefail
+          TAG_VER="${GITHUB_REF_NAME#v}"
+          PKG_VER="$(node -e 'import fs from "node:fs"; console.log(JSON.parse(fs.readFileSync("./package.json","utf8")).version)')"
+          if [[ "$TAG_VER" != "$PKG_VER" ]]; then
+            echo "::error::Tag ${GITHUB_REF_NAME} mismatches package.json (${PKG_VER})"
+            exit 1
+          fi
+          node scripts/check-hygiene.mjs --require-history
+          node scripts/check-static-invariants.mjs
+          node scripts/verify-vendor.mjs
+          node --test test/doc-alignment.test.mjs
+
+  ci:
+    name: Cross-Platform QA Gate
+    if: github.server_url == 'https://github.com'
+    needs: [preflight]
+    uses: ./.github/workflows/ci.yml
+    permissions:
+      contents: read
+
+  release:
+    name: Build, Verify & Attest Release Artifacts
+    if: >-
+      always() &&
+      github.server_url == 'https://github.com' &&
+      needs.preflight.result == 'success' &&
+      needs.ci.result == 'success'
+    needs: [preflight, ci]
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: write
+      id-token: write
+      attestations: write
+    steps:
+      - name: Checkout tag
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Set up Node.js 22
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+
+      - name: Build & smoke-test npm tarball outside checkout
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p release-dist
+          npm pack --ignore-scripts --pack-destination release-dist
+          TGZ="$(ls release-dist/agent-archive-viewer-*.tgz)"
+          UNPACK_DIR="$(mktemp -d)"
+          tar -xzf "$TGZ" -C "$UNPACK_DIR"
+          test -f "$UNPACK_DIR/package/docs/USER-GUIDE.md"
+          test -f "$UNPACK_DIR/package/docs/MANUAL.md"
+          test ! -e "$UNPACK_DIR/package/docs/dev"
+          test ! -e "$UNPACK_DIR/package/archive-viewer.local.json"
+          VER_OUT="$(node "$UNPACK_DIR/package/bin/archive-viewer.mjs" --version)"
+          test "v${VER_OUT}" = "${GITHUB_REF_NAME}"
+          rm -rf "$UNPACK_DIR"
+          (cd release-dist && rm -f SHA256SUMS && sha256sum *.tgz > SHA256SUMS)
+
+      - name: Attest build provenance (Sigstore / GitHub Attestations)
+        if: ${{ github.event.repository.private == false }}
+        uses: actions/attest-build-provenance@v2
+        with:
+          subject-path: 'release-dist/*'
+
+      - name: Attach verified artifacts to GitHub Release
+        if: ${{ github.event.repository.private == false }}
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          NOTES_FILE="$(mktemp)"
+          node - "$GITHUB_REF_NAME" "$NOTES_FILE" <<'EOF'
+          import fs from 'node:fs';
+          const ver = process.argv[2].replace(/^v/, '').replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+          const text = fs.readFileSync('CHANGELOG.md', 'utf8');
+          const m = text.match(new RegExp(`^## \\[${ver}\\][^\\n]*\\n([\\s\\S]*?)(?=^## \\[|$(?![\\r\\n]))`, 'm'));
+          const body = m ? m[1].trim() : '';
+          fs.writeFileSync(process.argv[3], body ? `${body}\n` : `Release ${process.argv[2]}\n`, 'utf8');
+          EOF
+          if ! gh release view "$GITHUB_REF_NAME" >/dev/null 2>&1; then
+            gh release create "$GITHUB_REF_NAME" --verify-tag --title "$GITHUB_REF_NAME" --notes-file "$NOTES_FILE"
+          fi
+          rm -f "$NOTES_FILE"
+          gh release upload "$GITHUB_REF_NAME" release-dist/* --clobber
+
+      - name: Report private release candidate verification
+        if: ${{ github.event.repository.private == true }}
+        run: echo "::notice::Release candidate verification completed. Attested releases are published only from the public release repository."

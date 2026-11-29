@@ -1,0 +1,44 @@
+{
+  "host": "127.0.0.1",
+  "port": 3080,
+  "sshHost": "my-dev-host",
+  "sources": {
+    "t3": {
+      "dbPath": "~/.t3/userdata/statev2.sqlite",
+      "includeBrain": true
+    },
+    "dsh": {
+      "root": "/srv/dsh",
+      "recallCmd": ""
+    },
+    "markdown": {
+      "dirs": [
+        "~/notes",
+        "~/session-archives"
+      ]
+    },
+    "claude": {
+      "dir": "~/.claude/projects"
+    },
+    "codex": {
+      "dir": "~/.codex/sessions"
+    },
+    "gemini": {
+      "dir": "~/.gemini/tmp"
+    },
+    "aider": {
+      "dirs": []
+    },
+    "opencode": {
+      "dir": "~/.local/share/opencode/storage/session"
+    }
+  },
+  "workspaceRoots": [
+    "~/projects"
+  ],
+  "mcp": {
+    "command": "",
+    "args": [],
+    "profile": "auto"
+  }
+}

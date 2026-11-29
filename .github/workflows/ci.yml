@@ -1,0 +1,91 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+  workflow_call:
+    inputs:
+      run_all_platforms:
+        type: boolean
+        required: false
+        default: false
+  workflow_dispatch:
+    inputs:
+      run_all_platforms:
+        description: 'Run Linux and Windows jobs even in private repos (consumes private Actions quota)'
+        type: boolean
+        required: false
+        default: false
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.event_name }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  test-linux:
+    name: Linux Full Gate (Ubuntu, Node ${{ matrix.node-version }})
+    if: >-
+      github.server_url == 'https://github.com' &&
+      (github.event.repository.private == false || inputs.run_all_platforms == true)
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    strategy:
+      fail-fast: false
+      matrix:
+        node-version: ['22.16.0', '24']
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: ${{ matrix.node-version }}
+      - name: Ensure zstd
+        run: |
+          command -v zstd >/dev/null 2>&1 || (sudo apt-get update -qq && sudo apt-get install -y --no-install-recommends zstd)
+          node -v
+          zstd --version
+      - name: Run Full QA Gate (Hygiene + Vendor + Unit/Doc + E2E + Tarball)
+        run: npm run check:all
+
+  test-macos:
+    name: macOS Full Gate (Apple Silicon, Node 22.x)
+    if: github.server_url == 'https://github.com'
+    runs-on: macos-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - name: Ensure zstd
+        run: |
+          command -v zstd >/dev/null 2>&1 || brew install zstd
+          node -v
+          zstd --version
+      - name: Run Full QA Gate (Hygiene + Vendor + Unit/Doc + E2E + Tarball)
+        run: npm run check:all
+
+  test-windows:
+    name: Windows Full Gate (Windows, Node 22.x)
+    if: >-
+      github.server_url == 'https://github.com' &&
+      (github.event.repository.private == false || inputs.run_all_platforms == true)
+    runs-on: windows-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - name: Ensure zstd
+        shell: bash
+        run: |
+          command -v zstd >/dev/null 2>&1 || choco install zstd -y --no-progress
+          node -v
+          zstd --version
+      - name: Run Full QA Gate (Hygiene + Vendor + Unit/Doc + E2E + Tarball)
+        run: npm run check:all

@@ -1,0 +1,156 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width,initial-scale=1" />
+<title>Agent Archive Viewer</title>
+<link rel="icon" type="image/svg+xml" href="/assets/icon.svg" />
+<link id="hljsTheme" rel="stylesheet" href="/assets/vendor/github-dark.min.css" />
+<link rel="stylesheet" href="/assets/file-viewer.css" />
+<link rel="stylesheet" href="/assets/app.css" />
+</head>
+<body>
+<header class="app-header">
+  <div class="hdr-row hdr-top">
+    <div class="hdr-brand-zone">
+      <button id="btnToggleSidebar" type="button" title="[ / ]" aria-label="Toggle sidebar">◧ Sidebar</button>
+      <h1><span class="accent" translate="no">Agent</span> <span translate="no">Archive Viewer</span> <span id="healthBadge" class="badge">…</span></h1>
+    </div>
+    <div class="source-bar" id="sourceBar" role="navigation" aria-label="Archive sources"></div>
+    <div class="hdr-util-zones">
+      <div class="tb-group" id="grpSystem" role="group" aria-label="System">
+        <button id="btnReload" class="tb-btn tb-icon" type="button" title="Hot reload config &amp; refresh caches" aria-label="Hot reload config and refresh caches">🔄</button>
+        <button id="btnLang" class="tb-btn" type="button" title="Switch language" aria-label="Switch UI language">EN</button>
+        <button id="btnEditorCfg" class="tb-btn tb-icon" type="button" title="External editor settings" aria-label="External editor settings">⚙️</button>
+      </div>
+      <div class="tb-group" id="grpHelp" role="group" aria-label="Help">
+        <button id="btnShortcuts" class="tb-btn tb-icon" type="button" title="Keyboard shortcuts (?)" aria-label="Keyboard shortcuts">⌨️</button>
+        <button id="btnHelp" class="tb-btn help-btn" type="button" title="Open user manual &amp; docs navigation (F1)" aria-label="Open user manual">📖 Help</button>
+      </div>
+    </div>
+  </div>
+  <div class="hdr-row hdr-search">
+    <div class="search-zone">
+      <div class="search-input-box">
+        <span class="search-ico" aria-hidden="true">🔍</span>
+        <input id="q" name="q" type="text" autocomplete="off" spellcheck="false" aria-label="Search query" />
+      </div>
+      <div class="search-actions">
+        <button class="primary" id="btnSearch" type="button">Search</button>
+        <button id="btnReset" type="button">Reset</button>
+      </div>
+      <span class="tb-sep" id="filterSep" aria-hidden="true"></span>
+      <div class="filter-zone" id="filterZone">
+        <select id="role" class="vk-hidden" aria-label="Filter by message role">
+          <option value="">All Roles</option>
+          <option value="user">User</option>
+          <option value="assistant">Assistant</option>
+        </select>
+        <select id="dateRange" title="Time range" aria-label="Filter by time range">
+          <option value="">Any Time</option>
+          <option value="today">Today</option>
+          <option value="7d">Last 7 Days</option>
+          <option value="30d">Last 30 Days</option>
+          <option value="custom">Custom Range</option>
+        </select>
+        <input id="dateSince" type="date" class="vk-hidden date-inp" aria-label="Start date" />
+        <input id="dateUntil" type="date" class="vk-hidden date-inp" aria-label="End date" />
+        <label class="chk vk-hidden" id="regexWrap"><input id="regex" type="checkbox" /><span id="lblRegex">Regex</span></label>
+        <select id="mcpMode" class="vk-hidden" aria-label="MCP search mode">
+          <option value="hybrid">Hybrid</option>
+          <option value="semantic">Semantic</option>
+          <option value="docs">Lexical (FTS5)</option>
+          <option value="code">Code</option>
+          <option value="workspace">Workspace</option>
+        </select>
+        <select id="mcpScope" class="vk-hidden" aria-label="MCP search scope">
+          <option value="curated">Curated</option>
+          <option value="sessions">Sessions</option>
+          <option value="all">All</option>
+        </select>
+      </div>
+    </div>
+    <div class="hdr-tools-right">
+      <div class="tb-group mcp-group vk-hidden" id="grpMcpTools" role="group" aria-label="MCP Diagnostics">
+        <button class="tb-btn compare" id="btnCompare" type="button">⚖️ Compare</button>
+        <button class="tb-btn inspector" id="btnInspector" type="button">🔬 MCP</button>
+      </div>
+      <div class="tb-group reader-group" id="grpReader" role="group" aria-label="Reading">
+        <button id="btnFontDown" class="tb-btn tb-icon" type="button" title="Decrease font size" aria-label="Decrease reading font size">A-</button>
+        <button id="btnFontUp" class="tb-btn tb-icon" type="button" title="Increase font size" aria-label="Increase reading font size">A+</button>
+        <button id="btnWidth" class="tb-btn tb-icon" type="button" title="Toggle reading width" aria-label="Toggle reading width">↔</button>
+        <button id="btnToggleTheme" class="tb-btn tb-icon" type="button" title="Toggle theme" aria-label="Toggle color theme">☀️</button>
+      </div>
+    </div>
+  </div>
+</header>
+<div class="layout" id="mainLayout">
+  <aside class="sidebar">
+    <div class="side-tabs" role="tablist" aria-label="Sidebar mode">
+      <button type="button" role="tab" aria-selected="true" class="side-tab active" data-side="sessions" id="tabSessions">💬 Sessions</button>
+      <button type="button" role="tab" aria-selected="false" class="side-tab" data-side="files" id="tabFiles">📁 Files</button>
+    </div>
+    <div class="side-pane" id="paneSessions">
+      <div class="group-bar" id="groupBar"></div>
+      <div class="status-line" id="statusLine" aria-live="polite">…</div>
+      <div class="list" id="list"></div>
+    </div>
+    <div class="side-pane vk-hidden" id="paneFiles"></div>
+  </aside>
+  <main class="viewer">
+    <div class="vk-split-host" id="splitHost">
+      <div class="vk-split-main">
+        <div class="viewer-head vk-hidden" id="viewerHead">
+          <div style="min-width:0;flex:1">
+            <div class="viewer-title" id="vTitle"></div>
+            <div class="viewer-sub" id="vSub"></div>
+          </div>
+          <div class="viewer-actions">
+            <button id="btnHelpGuide" class="vk-hidden" type="button">📗 User Guide</button>
+            <button id="btnHelpManual" class="vk-hidden" type="button">📘 Reference</button>
+            <button id="btnHelpReadme" class="vk-hidden" type="button">📄 README</button>
+            <button id="btnHelpBack" class="vk-hidden" type="button">↩ Back</button>
+            <button id="btnStar" type="button">☆ Star</button>
+            <button id="btnOutline" type="button">📑 Outline</button>
+            <button id="btnInFind" type="button" title="Ctrl+Shift+F">🔍 Find</button>
+            <button id="btnBrowseWs" class="vk-hidden" type="button">📁 Workspace</button>
+            <label class="chk vk-hidden" id="recallRestartWrap"><input id="chkRecallRestart" type="checkbox" checked /><span id="lblRecallRestart">Restart</span></label>
+            <button id="btnRecall" class="recall vk-hidden" type="button">⚡ Recall</button>
+            <button id="btnCopyId" type="button">Copy ID</button>
+            <button class="primary" id="btnExport" type="button">Export MD</button>
+          </div>
+        </div>
+        <div class="aav-infind-bar vk-hidden" id="inFindBar">
+          <input id="inFindInp" type="text" autocomplete="off" spellcheck="false" aria-label="Find inside current session" />
+          <span class="vk-find-count" id="inFindCount" aria-live="polite">0 / 0</span>
+          <button id="inFindPrev" type="button" title="Shift+Enter" aria-label="Previous match">↑</button>
+          <button id="inFindNext" type="button" title="Enter" aria-label="Next match">↓</button>
+          <button id="inFindClose" type="button" aria-label="Close find bar">✕</button>
+        </div>
+        <div class="viewer-body-wrap">
+          <div class="messages" id="messages">
+            <div class="empty" id="emptyMsg">Loading…</div>
+          </div>
+          <aside class="aav-outline vk-hidden" id="outlinePanel">
+            <div class="aav-outline-head">
+              <span id="outlineTitle">Outline</span>
+              <button id="outlineClose" type="button" aria-label="Close outline">✕</button>
+            </div>
+            <div class="aav-outline-list" id="outlineList"></div>
+          </aside>
+        </div>
+      </div>
+      <div class="vk-resizer vk-hidden" id="drawerResizer"></div>
+      <div class="vk-drawer vk-hidden" id="fileDrawer"></div>
+    </div>
+  </main>
+</div>
+<div class="toast" id="toast" role="status" aria-live="polite"></div>
+<script src="/assets/vendor/marked.min.js"></script>
+<script src="/assets/vendor/purify.min.js"></script>
+<script src="/assets/vendor/highlight.min.js"></script>
+<script src="/assets/i18n.js"></script>
+<script src="/assets/file-viewer.js"></script>
+<script src="/assets/app.js"></script>
+</body>
+</html>
