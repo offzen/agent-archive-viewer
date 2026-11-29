@@ -471,12 +471,16 @@
     `;
   }
 
-  function buildZeroHitDiagHtml({ sourceId = '__all__' } = {}) {
+  function buildZeroHitDiagHtml({ sourceId = '__all__', engines = [] } = {}) {
     if (!state.q) return '';
     const hints = [];
     const li = state.health?.localIndex;
     const isDegraded = Boolean(li?.enabled && !li?.available);
-    if (isDegraded) hints.push(t('diagDegradedHint'));
+    const nonIndexSources = new Set(['t3', 'dsh']);
+    const usedFallbackScan = engines.length > 0
+      ? engines.includes('scan')
+      : !nonIndexSources.has(sourceId);
+    if (isDegraded && usedFallbackScan) hints.push(t('diagDegradedHint'));
 
     const allSources = state.health?.sources || [];
     const scopedSources = sourceId === '__all__'
@@ -807,12 +811,16 @@
 
       if (!groups.length && failed.length) {
         const hasHealthySources = allResults.length > failed.length;
-        listEl.innerHTML = errHtml + (hasHealthySources ? `<div class="empty">${esc(state.q ? t('noResults') : t('noSessions'))}</div>` : '');
+        const diagHtml = state.q && hasHealthySources
+          ? buildZeroHitDiagHtml({ sourceId: '__all__', engines: allResults.filter(r => !r.error).map(r => r.engine) })
+          : '';
+        listEl.innerHTML = errHtml + (hasHealthySources ? `<div class="empty">${esc(state.q ? t('noResults') : t('noSessions'))}</div>` + diagHtml : '');
+        bindNudgeButtons(listEl);
         return;
       }
 
       if (!groups.length) {
-        const diagHtml = state.q ? buildZeroHitDiagHtml({ sourceId: '__all__' }) : '';
+        const diagHtml = state.q ? buildZeroHitDiagHtml({ sourceId: '__all__', engines: allResults.map(r => r.engine) }) : '';
         listEl.innerHTML = `<div class="empty">${esc(state.q ? t('noResults') : t('noSessions'))}</div>` + diagHtml + nudgeHtml;
         bindNudgeButtons(listEl);
         return;
@@ -878,7 +886,7 @@
         : '';
 
       if (!items.length) {
-        const diagHtml = data.mode === 'search' ? buildZeroHitDiagHtml({ sourceId: src.id }) : '';
+        const diagHtml = data.mode === 'search' ? buildZeroHitDiagHtml({ sourceId: src.id, engines: [data.engine] }) : '';
         listEl.innerHTML = `<div class="empty">${esc(data.mode === 'search' ? t('noResults') : t('noSessions'))}</div>` + diagHtml + nudgeHtml;
         bindNudgeButtons(listEl);
         return;
@@ -1076,7 +1084,7 @@
     global.ViewerKit.syncUrlParams({ doc: normalizedKey, session: null, sessionSource: null });
     $('viewerHead').classList.remove('vk-hidden');
     const defaultFiles = { guide: 'docs/USER-GUIDE.md', manual: 'docs/MANUAL.md', readme: 'README.md' };
-    $('vSub').textContent = `v${state.health?.version || '0.3.0'} · ${defaultFiles[normalizedKey]}`;
+    $('vSub').textContent = `v${state.health?.version || '0.3.1'} · ${defaultFiles[normalizedKey]}`;
     $('btnBrowseWs').classList.add('vk-hidden');
     $('btnRecall').classList.add('vk-hidden');
     $('recallRestartWrap').classList.add('vk-hidden');
@@ -1092,7 +1100,7 @@
       const j = await r.json();
       if (viewSeq !== mainViewReqSeq) return;
       if (!j.ok) throw new Error(j.error || 'Failed to load documentation');
-      $('vSub').textContent = `v${j.version || state.health?.version || '0.3.0'} · ${j.file}`;
+      $('vSub').textContent = `v${j.version || state.health?.version || '0.3.1'} · ${j.file}`;
       const rendered = global.ViewerKit.renderMarkdownHtml(j.markdown, { breaks: false });
       box.innerHTML = `<article class="msg vk-readable-center"><div class="msg-body vk-md">${rendered.html}</div></article>`;
       const articleEl = box.firstElementChild;
@@ -1680,7 +1688,18 @@
     const total = sources.reduce((a, b) => a + (b.count || 0), 0);
     const li = j.localIndex || {};
     const indexDegraded = Boolean(li.enabled && !li.available);
-    const hasWarnings = indexDegraded || sources.some(s => (s.skippedCount || 0) > 0 || (s.recentErrors && s.recentErrors.length > 0));
+    const hasWarnings =
+      indexDegraded ||
+      Boolean(j.mcp?.lastError) ||
+      sources.some(s => {
+        const idxSrc = li.sources?.[s.id];
+        return (
+          (s.skippedCount || 0) > 0 ||
+          (s.recentErrors && s.recentErrors.length > 0) ||
+          (idxSrc?.skipped || 0) > 0 ||
+          (idxSrc?.recentErrors && idxSrc.recentErrors.length > 0)
+        );
+      });
     badge.className = 'badge badge-btn' + (hasWarnings ? ' warn' : j.mcp?.ready ? ' ok' : '');
     badge.title = t('healthBadgeTitle');
     badge.setAttribute('aria-label', t('healthBadgeTitle'));
@@ -1696,7 +1715,7 @@
     return Number.isNaN(d.getTime()) ? String(iso) : d.toLocaleString();
   }
 
-  function renderStatusModalContent(modalBody, j) {
+  function renderStatusModalContent(modalBody, j, refreshError = '') {
     const li = j?.localIndex || {};
     const fts5 = j?.sqliteFts5 || {};
     const sources = j?.sources || [];
@@ -1705,6 +1724,12 @@
       : li.available
         ? t('statusIndexActive')
         : t('statusIndexDegraded');
+    const fts5Known = fts5.ok !== undefined || li.fts5Supported !== undefined;
+    const fts5Text = !fts5Known
+      ? t('statusUnknown')
+      : (fts5.ok === false || li.fts5Supported === false)
+        ? t('statusUnavail')
+        : t('statusAvail');
     const warnings = [];
     if (li.degradedReason) warnings.push(`[local-index] ${li.degradedReason}`);
     for (const s of sources) {
@@ -1728,12 +1753,17 @@
       })
       .join('');
 
+    const refreshBanner = refreshError
+      ? `<div class="aav-status-err" style="margin-bottom:10px">${esc(t('statusRefreshFailed'))}: ${esc(refreshError)}</div>`
+      : '';
+
     modalBody.innerHTML = `
+      ${refreshBanner}
       <div class="aav-status-sec" style="margin-top:0;padding-top:0;border-top:none">
         <h4>${esc(t('statusIndexTitle'))}</h4>
         <div class="aav-status-kv">
-          <span class="k">Status</span><span class="v">${esc(idxState)}</span>
-          <span class="k">${esc(t('statusFts5'))}</span><span class="v">${fts5.ok === false || li.fts5Supported === false ? 'unavailable' : 'available'}</span>
+          <span class="k">${esc(t('statusIndexState'))}</span><span class="v">${esc(idxState)}</span>
+          <span class="k">${esc(t('statusFts5'))}</span><span class="v">${esc(fts5Text)}</span>
           <span class="k">${esc(t('statusIndexedDocs'))}</span><span class="v">${esc(String(li.indexedDocs ?? 0))}</span>
           <span class="k">${esc(t('statusLastSync'))}</span><span class="v">${esc(li.lastSyncAt ? fmtStatusTime(li.lastSyncAt) : t('statusNeverSynced'))}</span>
         </div>
@@ -1784,19 +1814,26 @@
         await refreshHealth();
         if (state.health && $('aavStatusBody')) renderStatusModalContent($('aavStatusBody'), state.health);
       } catch (e) {
-        if (!e?.isAuth) showToast(e.message);
+        if (!e?.isAuth) {
+          const msg = e instanceof Error ? e.message : String(e);
+          if ($('aavStatusBody')) {
+            renderStatusModalContent($('aavStatusBody'), state.health || {}, msg);
+          }
+          showToast(msg);
+        }
       }
     };
     $('aavStatusRefresh').addEventListener('click', doRefresh);
     $('aavStatusClose').addEventListener('click', () => wrap.remove());
     wrap.addEventListener('click', ev => { if (ev.target === wrap) wrap.remove(); });
+    $('aavStatusClose')?.focus?.();
     doRefresh();
   }
 
   async function refreshHealth() {
     const seq = ++healthReqSeq;
     const r = await apiFetch('/api/health');
-    const j = await r.json();
+    const j = await readApiJson(r);
     if (seq !== healthReqSeq) return;
     state.health = j;
     updateHealthBadge(j);
@@ -1990,6 +2027,7 @@
     readerCtrl?.refreshLabels?.();
     workbench?.refreshLabels?.();
     fileBrowser?.refreshLabels?.();
+    if (state.health) updateHealthBadge(state.health);
     renderSourceBar();
     if (state.activeSource === '__addon__') {
       if (!state.viewingHelp) openAddonOnboarding();

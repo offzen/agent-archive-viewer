@@ -242,3 +242,141 @@ test('P0-3: malformed/schema-mismatched JSONL files are skipped with diagnostics
     fs.rmSync(tmp, { recursive: true, force: true });
   }
 });
+
+test('v0.3.1 review hardening: null/non-string JSONL safety, sidechain silent filter, Unicode root, degraded path masking & CLI JSON validation', async () => {
+  const tmp = makeTempDir('aav-v031-hardening-');
+  const claudeDir = path.join(tmp, 'claude', 'proj');
+  const codexDir = path.join(tmp, 'codex', '2026');
+  const unicodeMdDir = path.join(tmp, 'notes-📁');
+  const blockerFile = path.join(tmp, 'blocker-file');
+  fs.mkdirSync(claudeDir, { recursive: true });
+  fs.mkdirSync(codexDir, { recursive: true });
+  fs.mkdirSync(unicodeMdDir, { recursive: true });
+  fs.writeFileSync(blockerFile, 'not-a-directory', 'utf8');
+
+  try {
+    // 1. Claude: null JSONL line + non-string cwd + valid sibling + sidechain-only file + secret in cwd
+    fs.writeFileSync(
+      path.join(claudeDir, 'null-and-bad-cwd.jsonl'),
+      [
+        'null',
+        '42',
+        JSON.stringify({
+          type: 'user',
+          sessionId: 'claude-badcwd',
+          cwd: { bad: true },
+          timestamp: 12345,
+          message: { role: 'user', content: 'Survives null line and non-string cwd' },
+        }),
+      ].join('\n') + '\n',
+      'utf8',
+    );
+    fs.writeFileSync(
+      path.join(claudeDir, 'agent-sidechain.jsonl'),
+      JSON.stringify({
+        type: 'user',
+        isSidechain: true,
+        sessionId: 'sub-1',
+        cwd: '/work/app',
+        message: { role: 'user', content: 'Internal subagent turn' },
+      }) + '\n',
+      'utf8',
+    );
+    fs.writeFileSync(
+      path.join(claudeDir, 'secret-cwd.jsonl'),
+      [
+        JSON.stringify({
+          type: 'user',
+          sessionId: 'claude-secret-cwd',
+          cwd: '/work/token=superSecretToken999',
+          timestamp: '2026-11-29T08:00:00.000Z',
+          message: { role: 'user', content: 'Investigate alphaTokenNeedle latency' },
+        }),
+        JSON.stringify({
+          type: 'assistant',
+          sessionId: 'claude-secret-cwd',
+          timestamp: '2026-11-29T08:01:00.000Z',
+          message: { role: 'assistant', content: 'Resolved betaPoolTimeout in worker.' },
+        }),
+      ].join('\n') + '\n',
+      'utf8',
+    );
+
+    // 2. Codex: null JSONL line + valid sibling
+    fs.writeFileSync(
+      path.join(codexDir, 'null-codex.jsonl'),
+      [
+        'null',
+        JSON.stringify({ type: 'session_meta', payload: { id: 'codex-ok-1', cwd: { bad: 1 } } }),
+        JSON.stringify({ type: 'response_item', payload: { type: 'message', role: 'user', content: 'Codex null-line resilience' } }),
+      ].join('\n') + '\n',
+      'utf8',
+    );
+
+    const claude = createClaudeAdapter({ dir: path.join(tmp, 'claude'), ttlMs: 0 });
+    const codex = createCodexAdapter({ dir: path.join(tmp, 'codex'), ttlMs: 0 });
+    assert.equal(claude.listSessions().items.length, 2, 'sidechain-only file filtered; null/non-string cwd files parsed');
+    assert.equal(claude.health().skippedCount, undefined, 'sidechain-only file must not trigger skippedCount warning');
+    assert.equal(codex.listSessions().items.length, 1, 'Codex null line must not crash source');
+
+    // Multi-token cross-message AND in direct scan fallback
+    const multiHit = claude.searchSessions({ q: 'alphaTokenNeedle betaPoolTimeout' });
+    assert.equal(multiHit.engine, 'scan');
+    assert.equal(multiHit.items.length, 1);
+
+    // 3. Supplementary Unicode root path (notes-📁) with local FTS5 + short LIKE query
+    fs.writeFileSync(path.join(unicodeMdDir, 'runbook.md'), '# Runbook\n\nUnicodeScopeNeedle42 and xy\n', 'utf8');
+    const idx = createLocalSearchIndex({ dbPath: path.join(tmp, 'unicode-idx.sqlite') });
+    const md = createMarkdownAdapter({ dirs: [unicodeMdDir], localIndex: idx });
+    const uniFts = md.searchSessions({ q: 'UnicodeScopeNeedle42' });
+    assert.equal(uniFts.items.length, 1, 'FTS5 search must match under supplementary Unicode root');
+    const uniLike = md.searchSessions({ q: 'xy' });
+    assert.equal(uniLike.items.length, 1, 'short-query LIKE must match under supplementary Unicode root');
+    idx.close();
+
+    // 4. Degraded /api/health must not leak host indexDbPath
+    const badIdxPath = path.join(blockerFile, 'nested', 'idx.sqlite');
+    const { server } = createArchiveViewerServer({
+      host: '127.0.0.1',
+      port: 0,
+      noAutoDiscover: true,
+      claudeDir: path.join(tmp, 'claude'),
+      indexDbPath: badIdxPath,
+    });
+    await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
+    try {
+      const port = server.address().port;
+      const res = await fetch(`http://127.0.0.1:${port}/api/health`);
+      assert.equal(res.status, 200);
+      const body = await res.json();
+      assert.equal(body.localIndex.available, false);
+      assert.ok(body.localIndex.degradedReason);
+      assert.equal(JSON.stringify(body).includes(tmp), false, 'degraded /api/health payload must not leak host tmp path');
+    } finally {
+      await new Promise(resolve => server.close(resolve));
+    }
+
+    // 5. CLI search --json redacts group/workspace & rejects invalid --source with clean JSON
+    const secretSearch = execFileSync(
+      process.execPath,
+      [CLI_BIN, 'search', 'alphaTokenNeedle', '--claude-dir', path.join(tmp, 'claude'), '--no-local-index', '--no-auto-discover', '--json'],
+      { encoding: 'utf8' },
+    );
+    const secretPayload = JSON.parse(secretSearch);
+    assert.equal(secretPayload.ok, true);
+    assert.equal(secretPayload.totalHits, 1);
+    assert.equal(secretSearch.includes('superSecretToken999'), false, 'CLI search --json must redact credentials in group/workspace');
+
+    const badSourceRes = spawnSync(
+      process.execPath,
+      [CLI_BIN, 'search', 'needle', '--source', 'typo', '--no-auto-discover', '--json'],
+      { encoding: 'utf8' },
+    );
+    assert.notEqual(badSourceRes.status, 0, 'invalid --source must exit non-zero');
+    const badSourceJson = JSON.parse(badSourceRes.stdout);
+    assert.equal(badSourceJson.ok, false);
+    assert.match(badSourceJson.error, /Unknown source ID/);
+  } finally {
+    fs.rmSync(tmp, { recursive: true, force: true });
+  }
+});

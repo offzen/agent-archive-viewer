@@ -101,8 +101,8 @@ node bin/archive-viewer.mjs init --out ./archive-viewer.local.json
 # 3. 诊断运行时环境（Node 版本、SQLite FTS5 探活、zstd、本地索引状态与降级原因、各数据源健康/跳过计数；加 --probe-mcp 实测 MCP 握手）
 node bin/archive-viewer.mjs doctor --config ./archive-viewer.local.json --probe-mcp
 
-# 4. 终端跨源快速全文搜索（支持 --json 结构化输出，含 0 命中 totalHits: 0）与脱敏导出
-node bin/archive-viewer.mjs search "关键词" --config ./archive-viewer.local.json --role assistant --regex --since 2026-01-01 --until 2026-12-31 --limit 20 [--json]
+# 4. 终端跨源快速全文搜索（可选追加 --json 输出结构化 JSON，含 0 命中 totalHits: 0）与脱敏导出
+node bin/archive-viewer.mjs search "关键词" --config ./archive-viewer.local.json --role assistant --regex --since 2026-01-01 --until 2026-12-31 --limit 20 --json
 node bin/archive-viewer.mjs export t3 <thread-id> -o ./session.md
 
 # 5. 可选 MCP 检索插件向导（扫描宿主机已有配置 / 一键握手绑定 / 在线探针）
@@ -156,7 +156,7 @@ node bin/dsh-recall.mjs <session-id> --dsh-root /srv/dsh [--service dsh.service]
 | `--probe-mcp` | — | — | `doctor` 子命令执行实时 MCP 握手探测 |
 | `--no-probe` | — | — | `mcp link` 写入配置时跳过实时 MCP 握手校验 |
 | `--with-mcp` | — | — | `init` 生成配置时自动导入首个检测到的宿主机 MCP 候选 |
-| `--json` | — | — | `mcp scan`（及 `dsh-recall`）输出结构化 JSON |
+| `--json` | — | — | `search` / `mcp scan`（及 `dsh-recall`）输出结构化 JSON（含错误与 0 命中） |
 | `--no-auto-discover` | `ARCHIVE_VIEWER_NO_AUTODISCOVER=1` | `disableAutoDiscovery` | `false`（隔离沙箱/测试环境下关闭默认 `$HOME` 探测） |
 | `-v` / `--version` | — | — | 输出当前版本号 |
 | `-h` / `--help` | — | — | 输出命令行帮助说明 |

@@ -2,7 +2,7 @@
 
 [![License](https://img.shields.io/badge/License-Apache--2.0-C21325)](LICENSE)
 [![CI](https://github.com/offzen/agent-archive-viewer/actions/workflows/ci.yml/badge.svg)](https://github.com/offzen/agent-archive-viewer/actions/workflows/ci.yml)
-[![Version](https://img.shields.io/badge/Version-v0.3.0-blue)](CHANGELOG.md)
+[![Version](https://img.shields.io/badge/Version-v0.3.1-blue)](CHANGELOG.md)
 [![Node](https://img.shields.io/badge/Node-%3E%3D22.16.0-success)](package.json)
 [![Dependencies](https://img.shields.io/badge/Dependencies-0-brightgreen)](package.json)
 

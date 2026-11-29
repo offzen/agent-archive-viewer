@@ -43,6 +43,7 @@ test('Documentation-Alignment Gate: version, Node baseline, C3 doc separation, C
   assert.ok(testing.includes(`v${pkg.version}`), `docs/dev/TESTING.md missing version v${pkg.version}`);
   assert.ok(testing.includes('>=22.16.0'), 'docs/dev/TESTING.md must state Node.js >=22.16.0');
   assert.ok(releaseDoc.includes('>=22.16.0'), 'docs/dev/RELEASE.md must state Node.js >=22.16.0');
+  assert.ok(readme.includes(`Version-v${pkg.version}-`), `README.md badge missing version v${pkg.version}`);
   assert.ok(readme.includes('>=22.16.0'), 'README.md must state Node.js >=22.16.0');
   assert.ok(license.includes('TERMS AND CONDITIONS FOR USE, REPRODUCTION, AND DISTRIBUTION'), 'LICENSE must contain full Apache-2.0 terms');
   assert.ok(notices.includes('11.4.1'), 'THIRD_PARTY_NOTICES.md must specify exact Mermaid version');

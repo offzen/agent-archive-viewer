@@ -130,6 +130,40 @@ function expandEqualsFlags(rawArgv) {
   return out;
 }
 
+const KNOWN_SOURCE_IDS = new Set(['t3', 'dsh', 'markdown', 'claude', 'codex', 'gemini', 'aider', 'opencode']);
+
+function validateSourceList(raw, flag) {
+  const parts = String(raw || '').split(',').map(s => s.trim().toLowerCase()).filter(Boolean);
+  if (parts.length === 0) {
+    throw new CliUsageError(`Missing source ID for ${flag}. Valid sources: ${[...KNOWN_SOURCE_IDS].join(', ')}`);
+  }
+  const invalid = parts.filter(p => !KNOWN_SOURCE_IDS.has(p));
+  if (invalid.length > 0) {
+    throw new CliUsageError(
+      `Unknown source ID(s) for ${flag}: ${invalid.join(', ')}. Valid sources: ${[...KNOWN_SOURCE_IDS].join(', ')}`,
+    );
+  }
+  return parts.join(',');
+}
+
+function projectCliSearchHit(hit) {
+  return {
+    id: String(hit.id || ''),
+    source: String(hit.source || ''),
+    title: redactText(String(hit.title || '')),
+    group: redactText(String(hit.group || '')),
+    ...(hit.workspace ? { workspace: redactText(String(hit.workspace)) } : {}),
+    ...(hit.provider ? { provider: String(hit.provider) } : {}),
+    ...(hit.role ? { role: String(hit.role) } : {}),
+    ...(hit.snippet !== undefined ? { snippet: redactText(String(hit.snippet || '')) } : {}),
+    ...(hit.relPath !== undefined ? { relPath: redactText(String(hit.relPath || '')) } : {}),
+    ...(hit.sizeKB !== undefined ? { sizeKB: hit.sizeKB } : {}),
+    ...(hit.messageCount !== undefined ? { messageCount: hit.messageCount } : {}),
+    ...(hit.createdAt ? { createdAt: hit.createdAt } : {}),
+    ...(hit.updatedAt ? { updatedAt: hit.updatedAt } : {}),
+  };
+}
+
 export function parseCli(rawArgv) {
   const argv = expandEqualsFlags(rawArgv);
   const cli = { mdDirs: [], aiderDirs: [], roots: [], mcpArgs: [], mcpHeaders: {}, positional: [] };
@@ -157,7 +191,7 @@ export function parseCli(rawArgv) {
         throw new CliUsageError(`Invalid --port "${raw}" (expected integer 0-65535)`);
       }
       cli.port = n;
-    } else if (a === '--only' || a === '--source') cli.only = requireVal(a);
+    } else if (a === '--only' || a === '--source') cli.only = validateSourceList(requireVal(a), a);
     else if (a === '--role') cli.role = requireVal(a);
     else if (a === '--regex') cli.regex = true;
     else if (a === '--t3-db') cli.t3Db = requireVal(a);
@@ -417,7 +451,39 @@ async function main() {
       const errors = [];
       let totalHits = 0;
       let failures = 0;
+
+      if (adapters.length === 0 && config.onlySources?.length > 0) {
+        const msg = `Requested source(s) unavailable or not configured: ${config.onlySources.join(', ')}`;
+        if (cli.json) {
+          console.log(JSON.stringify({
+            ok: false,
+            query: redactText(query),
+            totalHits: 0,
+            truncated: false,
+            hasErrors: true,
+            errors: [{ source: config.onlySources.join(','), error: msg }],
+            results: [],
+          }, null, 2));
+        } else {
+          console.error(`[agent-archive-viewer] ${msg}`);
+        }
+        process.exitCode = 1;
+        return;
+      }
+
       for (const adapter of adapters) {
+        if (cli.regex && adapter.capabilities?.regex === false) {
+          results.push({
+            source: adapter.id,
+            label: adapter.label,
+            engine: 'unsupported',
+            truncated: false,
+            metadataOnly: false,
+            count: 0,
+            items: [],
+          });
+          continue;
+        }
         try {
           const res = await adapter.searchSessions({
             q: query,
@@ -427,7 +493,8 @@ async function main() {
             until: cli.until || '',
             limit: cli.limit || 20,
           });
-          const items = Array.isArray(res.items) ? res.items : [];
+          const rawItems = Array.isArray(res.items) ? res.items : [];
+          const items = rawItems.map(projectCliSearchHit);
           totalHits += items.length;
           results.push({
             source: adapter.id,
@@ -462,11 +529,11 @@ async function main() {
           }
         }
       }
+      const allFailed = adapters.length > 0 && failures === adapters.length;
       if (cli.json) {
-        const allFailed = adapters.length > 0 && failures === adapters.length;
         console.log(JSON.stringify({
           ok: !allFailed,
-          query,
+          query: redactText(query),
           totalHits,
           truncated: results.some(r => r.truncated),
           hasErrors: errors.length > 0,
@@ -474,12 +541,12 @@ async function main() {
           results,
         }, null, 2));
       } else if (totalHits === 0 && failures < adapters.length) {
-        console.error(`[agent-archive-viewer] No matches for "${query}" across ${adapters.length} source(s).`);
+        console.error(`[agent-archive-viewer] No matches for "${redactText(query)}" across ${adapters.length} source(s).`);
       } else if (adapters.length === 0) {
         console.error('[agent-archive-viewer] No archive sources available to search.');
       }
-      if (adapters.length > 0 && failures === adapters.length) {
-        process.exit(1);
+      if (allFailed) {
+        process.exitCode = 1;
       }
     } finally {
       if (localIndex) localIndex.close();
@@ -547,7 +614,12 @@ const isMain = process.argv[1] && (() => {
 
 if (isMain) {
   main().catch(err => {
-    console.error(`[agent-archive-viewer] ${err.message}`);
-    process.exit(err?.exitCode || 1);
+    const safeMsg = redactText(err instanceof Error ? err.message : String(err));
+    if (process.argv.includes('--json')) {
+      console.log(JSON.stringify({ ok: false, error: safeMsg }, null, 2));
+    } else {
+      console.error(`[agent-archive-viewer] ${safeMsg}`);
+    }
+    process.exitCode = err?.exitCode || 1;
   });
 }
