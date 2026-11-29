@@ -31,7 +31,7 @@ test('Security: broad-root guard, symlink escape, sensitive files, and redaction
   // Broad roots (/root, $HOME, /, /etc) must be rejected automatically
   const roots = buildAllowedRoots(['/', '/root', os.homedir(), '/etc', ws]);
   assert.equal(roots.length, 1);
-  assert.equal(roots[0].path, fs.realpathSync(ws));
+  assert.equal(roots[0].path, (fs.realpathSync.native || fs.realpathSync)(ws));
 
   // Normal .md file reads and redacts secrets while keeping 40-char git SHA intact
   const md = readFileSafe(path.join(ws, 'README.md'), roots);
