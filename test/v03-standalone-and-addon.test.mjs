@@ -117,9 +117,12 @@ rl.on('line', line => {
   });
   const p2 = await listenRandom(genericSrv.server);
   srv2 = genericSrv.server;
-  await new Promise(r => setTimeout(r, 200));
-
-  const h2 = await (await fetch(`http://127.0.0.1:${p2}/api/health`)).json();
+  let h2 = null;
+  for (let i = 0; i < 60; i++) {
+    h2 = await (await fetch(`http://127.0.0.1:${p2}/api/health`)).json();
+    if (h2.mcp?.ready) break;
+    await new Promise(r => setTimeout(r, 50));
+  }
   assert.equal(h2.mcp.ready, true);
   assert.equal(h2.mcp.profile, 'generic-search');
   assert.match(h2.mcp.profileLabel, /acme-rag-mcp/);

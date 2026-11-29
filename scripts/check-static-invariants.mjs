@@ -14,6 +14,9 @@
  *            and zero inline `<script>` / `on*=` attributes in `public/*.html`.
  *  - INV-05: Every `.mjs` and `.js` source file in `bin/`, `lib/`, `public/`, `scripts/`, `test/`
  *            passes Node syntax validation (`node --check`).
+ *  - INV-06: Zero bare `fs.realpathSync(` calls in `bin/`, `lib/`, `scripts/`, `test/`
+ *            (always use `resolveCanonicalPath()` or `(fs.realpathSync.native || fs.realpathSync)()`
+ *            so Windows 8.3 short paths such as `RUNNER~1` expand consistently).
  */
 
 import { execFileSync } from 'node:child_process';
@@ -254,6 +257,29 @@ function listFilesRec(dir, filterFn, acc = []) {
       const rel = path.relative(ROOT, fp);
       const stderr = err.stderr ? err.stderr.toString('utf8').trim() : err.message;
       fail('INV-05', `Syntax error in ${rel}: ${stderr}`);
+    }
+  }
+}
+
+// --- INV-06: Canonical realpathSync.native Discipline (Windows 8.3 Short-Path Safety) ---
+{
+  const scanDirs = ['bin', 'lib', 'scripts', 'test'];
+  const files = [];
+  for (const d of scanDirs) {
+    listFilesRec(path.join(ROOT, d), fp => fp.endsWith('.mjs') || fp.endsWith('.js'), files);
+  }
+  const bareRealpathRe = /(?<!\|\|\s*)fs\.realpathSync\s*\(/g;
+  for (const fp of files) {
+    if (fp === fileURLToPath(import.meta.url)) continue;
+    const src = fs.readFileSync(fp, 'utf8');
+    const rel = path.relative(ROOT, fp);
+    let m;
+    while ((m = bareRealpathRe.exec(src))) {
+      const line = src.slice(0, m.index).split('\n').length;
+      fail(
+        'INV-06',
+        `${rel}:${line} calls bare fs.realpathSync() instead of resolveCanonicalPath() or (fs.realpathSync.native || fs.realpathSync)()`,
+      );
     }
   }
 }

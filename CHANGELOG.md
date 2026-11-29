@@ -15,6 +15,9 @@ Reliability & observability patch release fixing silent FTS5-missing search degr
 - **Strict Role/Source Validation, Regex Exclusion Reporting, Redaction & MCP Client Version (`bin/archive-viewer.mjs`, `lib/config.mjs`, `lib/server.mjs`, `public/app.js`, `lib/mcp/base-bridge.mjs`)**:
   - Strictly validate `--role` (CLI) and `/api/search?role=` (HTTP `400`) to `user` or `assistant`, normalize `ARCHIVE_VIEWER_ONLY` / `--only` / `--source` case-insensitively without echoing unrecognized raw values, and surface regex-unsupported sources (`engine: 'unsupported'`, `excludedSources`) explicitly in both CLI (`search` text/JSON, exiting `1` when all active sources are excluded) and cross-source Web UI;
   - Redact all CLI search hit fields (`id`, `title`, `group`, `snippet`, `relPath`, timestamps) and local-index error summaries, and dynamically sync `MCP_CLIENT_INFO.version` from `package.json`.
+- **Windows 8.3 Short-Path Canonicalization & Mermaid v11 / Firefox SVG Rendering (`lib/sources/*.mjs`, `bin/*.mjs`, `public/file-viewer.*`, `docs/*.md`, `scripts/check-static-invariants.mjs`)**:
+  - Canonicalize `walkSourceFiles` roots (skipping missing roots cleanly) and replace all remaining bare `fs.realpathSync()` calls across `lib/`, `bin/`, and `test/` with `resolveCanonicalPath()` / `fs.realpathSync.native` (locked by L1 static invariant `INV-06`), preventing Windows 8.3 short-path (`RUNNER~1` vs `runneradmin`) mismatches and replacing fixed MCP startup sleeps in tests with `/api/health` polling;
+  - Eliminate Mermaid v11 subgraph-ID edge clipping and Firefox SVG `foreignObject`/viewBox clipping in built-in documentation diagrams, fix CSS `<p>` margin leaks inside `.vk-mermaid-wrap`, and add clean fallback rendering when `mermaid.min.js` fails to load.
 
 ### Added
 - **Runtime FTS5 Probe & Startup Diagnostics (`bin/archive-viewer.mjs`, `lib/core/local-index.mjs`)**:

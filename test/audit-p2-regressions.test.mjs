@@ -848,9 +848,12 @@ setInterval(() => {}, 1000);
   });
   const port = await listenHost(srv.server);
   srv07 = srv.server;
-  await new Promise(r => setTimeout(r, 150));
-
-  const health = await (await fetch(`http://127.0.0.1:${port}/api/health`)).json();
+  let health = null;
+  for (let i = 0; i < 60; i++) {
+    health = await (await fetch(`http://127.0.0.1:${port}/api/health`)).json();
+    if (health.mcp?.lastError) break;
+    await new Promise(r => setTimeout(r, 50));
+  }
   assert.equal(health.mcp.configured, true);
   assert.equal(health.mcp.ready, false);
   assert.match(health.mcp.lastError || '', /Handshake refused/);

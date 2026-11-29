@@ -15,6 +15,7 @@ import {
   resolveConfig,
 } from '../lib/config.mjs';
 import { renderSessionMarkdown } from '../lib/core/export.mjs';
+import { resolveCanonicalPath } from '../lib/core/fs-browser.mjs';
 import { createLocalSearchIndex, probeSqliteFts5 } from '../lib/core/local-index.mjs';
 import { compileUserRegex } from '../lib/core/query-utils.mjs';
 import { redactText } from '../lib/core/redact.mjs';
@@ -652,7 +653,7 @@ async function main() {
 
 const isMain = process.argv[1] && (() => {
   try {
-    return fs.realpathSync(process.argv[1]) === fs.realpathSync(fileURLToPath(import.meta.url));
+    return resolveCanonicalPath(process.argv[1]) === resolveCanonicalPath(fileURLToPath(import.meta.url));
   } catch {
     return path.resolve(process.argv[1]) === path.resolve(fileURLToPath(import.meta.url));
   }

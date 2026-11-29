@@ -8,6 +8,7 @@ import { DatabaseSync } from 'node:sqlite';
 import { fileURLToPath } from 'node:url';
 import vm from 'node:vm';
 import { resolveConfig } from '../lib/config.mjs';
+import { resolveCanonicalPath } from '../lib/core/fs-browser.mjs';
 import { createLocalSearchIndex, probeSqliteFts5 } from '../lib/core/local-index.mjs';
 import { createClaudeAdapter, createCodexAdapter } from '../lib/sources/claude-codex-adapter.mjs';
 import {
@@ -954,7 +955,7 @@ test('Finding #3 (P2): upgrading legacy v0.3.0 / pre-v3 SQLite cache rebuilds tr
   const mdPath = path.join(mdDir, 'surrogate-cap.md');
   const docBody = '# Emoji Cap\n\n' + '🚀'.repeat(300_000) + '\nTailUnicodeUpgradeNeedle909\n';
   fs.writeFileSync(mdPath, docBody, 'utf8');
-  const realMdPath = fs.realpathSync(mdPath);
+  const realMdPath = resolveCanonicalPath(mdPath);
   const st = fs.statSync(realMdPath);
   const slicedDoc = docBody.slice(0, 512 * 1024);
 
@@ -1376,7 +1377,7 @@ test('Finding #8 (P2): Windows drive-root (C:\\) & UNC containment and trailing-
   const tmp = makeTempDir('aav-f8-rootsep-');
   const outside = makeTempDir('aav-f8-outside-');
   try {
-    const realRoot = fs.realpathSync(tmp);
+    const realRoot = resolveCanonicalPath(tmp);
     const targetSub = path.join(realRoot, 'real-sub');
     fs.mkdirSync(targetSub, { recursive: true });
     fs.writeFileSync(path.join(targetSub, 'linked-note.md'), '# In-Scope Linked\n', 'utf8');
@@ -1387,8 +1388,9 @@ test('Finding #8 (P2): Windows drive-root (C:\\) & UNC containment and trailing-
     fs.symlinkSync(targetSub, inScopeLink, process.platform === 'win32' ? 'junction' : 'dir');
     fs.symlinkSync(outside, outOfScopeLink, process.platform === 'win32' ? 'junction' : 'dir');
 
-    // Passing `realRoot + path.sep` reproduces drive-root trailing separator (`C:\` / `/`) behavior
-    const walked = walkSourceFiles([realRoot + path.sep], {
+    // Passing `realRoot + path.sep` reproduces drive-root trailing separator (`C:\` / `/`) behavior;
+    // a missing rootDir must also be skipped cleanly without throwing ENOENT.
+    const walked = walkSourceFiles([path.join(realRoot, 'missing-root-dir'), realRoot + path.sep], {
       matcher: name => name.endsWith('.md'),
     });
     const rels = walked.files.map(f => path.relative(realRoot, f.fullPath).replace(/\\/g, '/')).sort();

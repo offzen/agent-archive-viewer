@@ -179,7 +179,7 @@ function deepestExistingRealAncestor(targetPath) {
   while (cur) {
     if (fs.existsSync(cur)) {
       try {
-        const realAnc = fs.realpathSync(cur);
+        const realAnc = (fs.realpathSync.native || fs.realpathSync)(cur);
         const relRest = path.relative(cur, targetPath);
         return relRest ? path.join(realAnc, relRest) : realAnc;
       } catch {
