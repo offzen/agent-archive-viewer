@@ -74,9 +74,12 @@ rl.on('line', line => {
   srvMcp = server;
   const base = `http://127.0.0.1:${server.address().port}`;
 
-  await new Promise(r => setTimeout(r, 200));
-
-  const health = await fetch(`${base}/api/health`).then(r => r.json());
+  let health = null;
+  for (let i = 0; i < 60; i++) {
+    health = await fetch(`${base}/api/health`).then(r => r.json());
+    if (health.mcp?.ready) break;
+    await new Promise(r => setTimeout(r, 50));
+  }
   assert.equal(health.mcp.ready, true);
   assert.equal(health.mcp.profile, 'gitea-search-v2.1');
   assert.equal(health.mcp.capabilities.hybrid, true);
@@ -266,9 +269,12 @@ rl.on('line', line => {
   await new Promise(r => server.listen(0, '127.0.0.1', r));
   srv = server;
   const base = `http://127.0.0.1:${server.address().port}`;
-  await new Promise(r => setTimeout(r, 200));
-
-  const health = await fetch(`${base}/api/health`).then(r => r.json());
+  let health = null;
+  for (let i = 0; i < 60; i++) {
+    health = await fetch(`${base}/api/health`).then(r => r.json());
+    if (health.mcp?.ready) break;
+    await new Promise(r => setTimeout(r, 50));
+  }
   assert.equal(health.mcp.ready, true);
   assert.equal(health.mcp.profile, 'gitea-search-v2');
 
