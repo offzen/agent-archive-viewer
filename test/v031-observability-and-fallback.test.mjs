@@ -329,8 +329,10 @@ test('v0.3.1 review hardening: null/non-string JSONL safety, sidechain silent fi
     const idx = createLocalSearchIndex({ dbPath: path.join(tmp, 'unicode-idx.sqlite') });
     const md = createMarkdownAdapter({ dirs: [unicodeMdDir], localIndex: idx });
     const uniFts = md.searchSessions({ q: 'UnicodeScopeNeedle42' });
+    assert.equal(uniFts.engine, 'local-fts5', 'Unicode root query must execute via local-fts5');
     assert.equal(uniFts.items.length, 1, 'FTS5 search must match under supplementary Unicode root');
     const uniLike = md.searchSessions({ q: 'xy' });
+    assert.equal(uniLike.engine, 'local-like', 'short Unicode root query must execute via local-like');
     assert.equal(uniLike.items.length, 1, 'short-query LIKE must match under supplementary Unicode root');
     idx.close();
 

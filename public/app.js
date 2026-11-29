@@ -480,7 +480,8 @@
     const usedFallbackScan = engines.length > 0
       ? engines.includes('scan')
       : !nonIndexSources.has(sourceId);
-    if (isDegraded && usedFallbackScan) hints.push(t('diagDegradedHint'));
+    const showDegraded = isDegraded && usedFallbackScan;
+    if (showDegraded) hints.push(t('diagDegradedHint'));
 
     const allSources = state.health?.sources || [];
     const scopedSources = sourceId === '__all__'
@@ -496,9 +497,9 @@
     if (hasFilters) hints.push(t('diagFiltersHint'));
     if (!hints.length) return '';
 
-    const needStatusBtn = isDegraded || skippedTotal > 0;
+    const needStatusBtn = showDegraded || skippedTotal > 0;
     return `
-      <div class="aav-diag-card${isDegraded || skippedTotal > 0 ? ' warn' : ''}">
+      <div class="aav-diag-card${needStatusBtn ? ' warn' : ''}">
         ${hints.map(h => `<div>${esc(h)}</div>`).join('')}
         ${needStatusBtn ? `<div class="aav-diag-actions"><button type="button" class="aav-diag-btn" data-open-status="1">${esc(t('diagOpenStatus'))}</button></div>` : ''}
       </div>
@@ -1694,6 +1695,7 @@
       sources.some(s => {
         const idxSrc = li.sources?.[s.id];
         return (
+          Boolean(s.error) ||
           (s.skippedCount || 0) > 0 ||
           (s.recentErrors && s.recentErrors.length > 0) ||
           (idxSrc?.skipped || 0) > 0 ||
@@ -1733,6 +1735,7 @@
     const warnings = [];
     if (li.degradedReason) warnings.push(`[local-index] ${li.degradedReason}`);
     for (const s of sources) {
+      if (s.error) warnings.push(`[${s.id}] ${s.error}`);
       for (const e of s.recentErrors || []) warnings.push(`[${s.id}] ${e}`);
       const idxSrc = li.sources?.[s.id];
       for (const e of idxSrc?.recentErrors || []) warnings.push(`[index:${s.id}] ${e}`);
@@ -1809,16 +1812,18 @@
     const bodyEl = $('aavStatusBody');
     if (state.health) renderStatusModalContent(bodyEl, state.health);
 
+    let modalReqSeq = 0;
     const doRefresh = async () => {
+      const reqId = ++modalReqSeq;
       try {
         await refreshHealth();
-        if (state.health && $('aavStatusBody')) renderStatusModalContent($('aavStatusBody'), state.health);
+        if (reqId !== modalReqSeq || !wrap.isConnected) return;
+        if (state.health) renderStatusModalContent(bodyEl, state.health);
       } catch (e) {
+        if (reqId !== modalReqSeq || !wrap.isConnected) return;
         if (!e?.isAuth) {
           const msg = e instanceof Error ? e.message : String(e);
-          if ($('aavStatusBody')) {
-            renderStatusModalContent($('aavStatusBody'), state.health || {}, msg);
-          }
+          renderStatusModalContent(bodyEl, state.health || {}, msg);
           showToast(msg);
         }
       }

@@ -148,7 +148,7 @@ function validateSourceList(raw, flag) {
 
 function projectCliSearchHit(hit) {
   return {
-    id: String(hit.id || ''),
+    id: redactText(String(hit.id || '')),
     source: String(hit.source || ''),
     title: redactText(String(hit.title || '')),
     group: redactText(String(hit.group || '')),
@@ -159,8 +159,8 @@ function projectCliSearchHit(hit) {
     ...(hit.relPath !== undefined ? { relPath: redactText(String(hit.relPath || '')) } : {}),
     ...(hit.sizeKB !== undefined ? { sizeKB: hit.sizeKB } : {}),
     ...(hit.messageCount !== undefined ? { messageCount: hit.messageCount } : {}),
-    ...(hit.createdAt ? { createdAt: hit.createdAt } : {}),
-    ...(hit.updatedAt ? { updatedAt: hit.updatedAt } : {}),
+    ...(hit.createdAt ? { createdAt: redactText(String(hit.createdAt)) } : {}),
+    ...(hit.updatedAt ? { updatedAt: redactText(String(hit.updatedAt)) } : {}),
   };
 }
 
@@ -192,7 +192,13 @@ export function parseCli(rawArgv) {
       }
       cli.port = n;
     } else if (a === '--only' || a === '--source') cli.only = validateSourceList(requireVal(a), a);
-    else if (a === '--role') cli.role = requireVal(a);
+    else if (a === '--role') {
+      const roleVal = requireVal(a).trim().toLowerCase();
+      if (roleVal !== 'user' && roleVal !== 'assistant') {
+        throw new CliUsageError(`Invalid --role "${roleVal}" (expected user or assistant)`);
+      }
+      cli.role = roleVal;
+    }
     else if (a === '--regex') cli.regex = true;
     else if (a === '--t3-db') cli.t3Db = requireVal(a);
     else if (a === '--dsh-root') cli.dshRoot = requireVal(a);
@@ -452,23 +458,31 @@ async function main() {
       let totalHits = 0;
       let failures = 0;
 
-      if (adapters.length === 0 && config.onlySources?.length > 0) {
-        const msg = `Requested source(s) unavailable or not configured: ${config.onlySources.join(', ')}`;
-        if (cli.json) {
-          console.log(JSON.stringify({
-            ok: false,
-            query: redactText(query),
-            totalHits: 0,
-            truncated: false,
-            hasErrors: true,
-            errors: [{ source: config.onlySources.join(','), error: msg }],
-            results: [],
-          }, null, 2));
-        } else {
-          console.error(`[agent-archive-viewer] ${msg}`);
+      if (config.onlySources?.length > 0) {
+        for (const reqId of config.onlySources) {
+          if (!registry.get(reqId)) {
+            const msg = `Requested source unavailable or not configured: ${reqId}`;
+            errors.push({ source: reqId, error: msg });
+            if (!cli.json) {
+              console.error(`[agent-archive-viewer] ${msg}`);
+            }
+          }
         }
-        process.exitCode = 1;
-        return;
+        if (adapters.length === 0) {
+          if (cli.json) {
+            console.log(JSON.stringify({
+              ok: false,
+              query: redactText(query),
+              totalHits: 0,
+              truncated: false,
+              hasErrors: true,
+              errors,
+              results: [],
+            }, null, 2));
+          }
+          process.exitCode = 1;
+          return;
+        }
       }
 
       for (const adapter of adapters) {
