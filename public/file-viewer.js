@@ -478,6 +478,10 @@
         startOnLoad: false,
         theme: isDark ? 'dark' : 'default',
         securityLevel: 'strict',
+        flowchart: {
+          useMaxWidth: true,
+          diagramPadding: 16,
+        },
       });
     } catch {}
     for (const el of nodes) {

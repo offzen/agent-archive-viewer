@@ -260,7 +260,7 @@ mark.vk-find-hit.vk-find-cur { background: var(--vk-find-cur); color: #fff; }
   overflow-x: auto;
   text-align: center;
 }
-.vk-mermaid-wrap svg { max-width: 100%; height: auto; }
+.vk-mermaid-wrap svg { max-width: 100%; height: auto; overflow: visible; }
 .vk-mermaid-wrap p { margin: 0; line-height: 1.4; }
 .vk-mermaid-wrap foreignObject { overflow: visible; }
 

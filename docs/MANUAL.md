@@ -51,7 +51,10 @@ flowchart TB
     end
 
     Browser <-->|"REST API + Static Assets"| Server
-    Server --> Core
+    Server --> Cfg
+    Server --> Sec
+    Server --> Fs
+    Server --> Exp
     Server --> Reg
     Reg --> T3 & DSH & MD & CC
     MD & CC --> Idx

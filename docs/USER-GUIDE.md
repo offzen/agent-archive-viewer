@@ -95,7 +95,6 @@ docker run --rm -p 127.0.0.1:3080:3080 \
 ```mermaid
 flowchart TB
     subgraph Top["顶部双栏工具区 (Header)"]
-        direction TB
         T1["第一行：◧ 侧栏开关 · 状态徽章(点击查索引诊断)<br/>数据源切换栏 (🌐 全部 / ⭐ 收藏 / T3 / DSH / Claude / … / 🔌 扩展检索)<br/>🔄 热重载 / EN·中 / ⚙️ 编辑器 / ⌨️ 快捷键 / 📖 帮助"]
         T2["第二行：🔍 全文搜索框 + 搜索/重置 · 角色过滤 (用户/助手)<br/>时间范围 (今天/7天/30天/自定义) · Regex 正则 · A-/A+ 字号 / ↔ 页宽 / ☀️ 主题"]
         T1 ~~~ T2
@@ -107,7 +106,9 @@ flowchart TB
         Right["右侧分屏抽屉 (ViewerKit Drawer · 按需展开)<br/>多标签页 · 拖拽调宽 · 代码高亮 / Diff 着色<br/>Markdown + Mermaid · 图片/SVG 预览 · 一键打开 IDE"]
     end
 
-    Top --> Body
+    T2 --> Left
+    T2 --> Center
+    T2 --> Right
     Left -->|"点击会话"| Center
     Left -->|"点击文件"| Right
     Center -->|"点击对话内文件路径 / 代码引用"| Right
