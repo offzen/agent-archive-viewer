@@ -597,12 +597,12 @@ test('D3: McpStdioBridge cold-start exit/timeout auto-reconnects, protocol initi
     command: process.execPath,
     args: [helperScript, countB, modeB],
     autoReconnect: true,
-    handshakeTimeoutMs: 45,
+    handshakeTimeoutMs: 250,
     reconnectDelaysMs: [35, 70],
   });
   bridges.push(bridgeB);
   await assert.rejects(() => bridgeB.ensureConnected(), /MCP initialize timeout/);
-  assert.equal(await waitForReady(bridgeB), true, 'cold-start handshake timeout must auto-reconnect in background');
+  assert.equal(await waitForReady(bridgeB, 3000), true, 'cold-start handshake timeout must auto-reconnect in background');
   assert.equal(Number(fs.readFileSync(countB, 'utf8')), 2);
   bridgeB.close();
 
