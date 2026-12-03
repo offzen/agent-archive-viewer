@@ -12,6 +12,10 @@
   const t = (k, v) => global.AppI18n.t(k, v);
   const esc = s => global.ViewerKit.esc(s);
   const BOOKMARKS_KEY = 'aav_bookmarks_v1';
+  const ACTIVE_COLLAPSED_KEY = 'aav_active_collapsed_v1';
+  const EXPORT_OPTS_KEY = 'aav_export_opts_v1';
+  const HIDE_SETTLED_KEY = 'aav_hide_settled_v1';
+  const MCP_STANDBY_DELAYS_MS = [1500, 3000, 6000];
 
   const state = {
     health: null,
@@ -21,6 +25,7 @@
     q: '',
     role: '',
     regex: false,
+    hideSettled: false,
     datePreset: '',
     since: '',
     until: '',
@@ -36,14 +41,37 @@
     bookmarks: [],
     viewingHelp: null, // null | 'manual' | 'readme'
     prevSessionRef: null,
+    listOffset: 0,
+    listItems: [],
+    listTotal: 0,
+    listHasMore: false,
+    loadingMore: false,
+    activeTasks: [],
+    activeTasksMap: new Map(),
+    activePanelCollapsed: false,
+    exportOpts: { frontmatter: true, timestamps: true },
   };
+
+  function resetSingleSourcePagination() {
+    state.listOffset = 0;
+    state.listItems = [];
+    state.listTotal = 0;
+    state.listHasMore = false;
+    state.loadingMore = false;
+  }
 
   let fileBrowser = null;
   let filesInitialized = false;
   let listReqSeq = 0;
   let mainViewReqSeq = 0;
+  let renderedSessionViewSeq = 0;
   let groupReqSeq = 0;
   let healthReqSeq = 0;
+  let mcpStandbyTimer = null;
+  let mcpStandbyAttempt = 0;
+  let activePollReqSeq = 0;
+  let activePollTimer = null;
+  let activeTickTimer = null;
 
   const $ = id => document.getElementById(id);
 
@@ -102,6 +130,9 @@
         id: detail.id,
         title: detail.title || detail.id,
         group: detail.group || '',
+        settled: Boolean(detail.settled),
+        settledAt: detail.settledAt || '',
+        lastMessageAt: detail.lastMessageAt || '',
         updatedAt: detail.updatedAt || '',
         savedAt: new Date().toISOString(),
       });
@@ -125,32 +156,254 @@
     btn.textContent = starred ? t('starRemove') : t('starAdd');
   }
 
-  /* ---------------- Date Range Helpers ---------------- */
+  /* ---------------- Browser Local Time & Date Range Helpers ---------------- */
 
-  function fmtDateLocal(dt) {
-    const y = dt.getFullYear();
-    const m = String(dt.getMonth() + 1).padStart(2, '0');
-    const d = String(dt.getDate()).padStart(2, '0');
-    return `${y}-${m}-${d}`;
+  const MAX_EPOCH_MS = 8.64e15;
+
+  function pad2(n) {
+    return String(n).padStart(2, '0');
   }
+
+  function pad4Year(y) {
+    return y < 0 ? `-${String(-y).padStart(4, '0')}` : String(y).padStart(4, '0');
+  }
+
+  function getDateCtor() {
+    return global && typeof global.Date === 'function' ? global.Date : Date;
+  }
+
+  function makeLocalWallDate(DateCtor, y, moZero, da, hh, mm, ss, ms) {
+    const dt = new DateCtor(2000, 0, 1, hh, mm, ss, ms);
+    if (typeof dt.setFullYear === 'function') {
+      dt.setFullYear(y, moZero, da);
+    }
+    return dt;
+  }
+
+  function localDayStartDate(DateCtor, y, moZero, da) {
+    const d0 = makeLocalWallDate(DateCtor, y, moZero, da, 0, 0, 0, 0);
+    for (const stepMin of [120, 90, 60, 30, 15]) {
+      const prev = new DateCtor(d0.getTime() - stepMin * 60000);
+      if (prev.getFullYear() === y && prev.getMonth() === moZero && prev.getDate() === da) {
+        return prev;
+      }
+    }
+    return d0;
+  }
+
+  function fmtBoundIso(DateCtor, dt) {
+    const y = dt.getFullYear();
+    const mo = dt.getMonth();
+    const da = dt.getDate();
+    const hh = dt.getHours();
+    const mm = dt.getMinutes();
+    const ss = dt.getSeconds();
+    const ms = dt.getMilliseconds();
+    const u = new DateCtor(0);
+    if (typeof u.setUTCFullYear === 'function' && typeof u.setUTCHours === 'function') {
+      u.setUTCFullYear(y, mo, da);
+      u.setUTCHours(hh, mm, ss, ms);
+      const diffMs = u.getTime() - dt.getTime();
+      if (Number.isFinite(diffMs) && diffMs % 60000 === 0) {
+        const offMin = diffMs / 60000;
+        const sign = offMin >= 0 ? '+' : '-';
+        const abs = Math.abs(offMin);
+        return `${pad4Year(y)}-${pad2(mo + 1)}-${pad2(da)}T${pad2(hh)}:${pad2(mm)}:${pad2(ss)}.${String(ms).padStart(3, '0')}${sign}${pad2(Math.floor(abs / 60))}:${pad2(abs % 60)}`;
+      }
+    }
+    return dt.toISOString();
+  }
+
+  function parseFlexibleTimestamp(input) {
+    if (input === undefined || input === null || input === '' || input === '—') {
+      return { kind: 'empty', date: null, ymd: '', raw: '' };
+    }
+    const DateCtor = getDateCtor();
+    if (typeof input === 'object' && typeof input.getTime === 'function') {
+      let ms = Number.NaN;
+      try {
+        ms = Number(input.getTime());
+      } catch {
+        return { kind: 'empty', date: null, ymd: '', raw: '' };
+      }
+      if (!Number.isFinite(ms) || Math.abs(ms) > MAX_EPOCH_MS) {
+        return { kind: 'empty', date: null, ymd: '', raw: '' };
+      }
+      let rawStr = '';
+      try {
+        rawStr = typeof input.toISOString === 'function' ? String(input.toISOString()) : String(ms);
+      } catch {
+        rawStr = String(ms);
+      }
+      return { kind: 'instant', date: new DateCtor(ms), ymd: '', raw: rawStr };
+    }
+    if (typeof input === 'number') {
+      if (!Number.isFinite(input) || Math.abs(input) > MAX_EPOCH_MS) {
+        return { kind: 'empty', date: null, ymd: '', raw: '' };
+      }
+      const dt = new DateCtor(Math.round(input));
+      return Number.isFinite(dt.getTime())
+        ? { kind: 'instant', date: dt, ymd: '', raw: String(input) }
+        : { kind: 'raw', date: null, ymd: '', raw: String(input) };
+    }
+    const s = String(input).trim();
+    if (!s || s === '—') {
+      return { kind: 'empty', date: null, ymd: '', raw: '' };
+    }
+    // 1. Bare calendar date YYYY-MM-DD -> preserve as date-only without timezone day shift (supports 0001..9999)
+    const ymdMatch = s.match(/^(\d{4})-(\d{2})-(\d{2})$/);
+    if (ymdMatch) {
+      const y = Number(ymdMatch[1]);
+      const mo = Number(ymdMatch[2]);
+      const da = Number(ymdMatch[3]);
+      const probe = new DateCtor(`${s}T00:00:00.000Z`);
+      if (
+        Number.isFinite(probe.getTime()) &&
+        probe.getUTCFullYear() === y &&
+        probe.getUTCMonth() === mo - 1 &&
+        probe.getUTCDate() === da
+      ) {
+        return { kind: 'date-only', date: null, ymd: s, raw: s };
+      }
+      return { kind: 'raw', date: null, ymd: '', raw: s };
+    }
+    // 2. Pure digit strings: accept only 10-digit Unix seconds or 12..13-digit epoch ms
+    if (/^\d+$/.test(s)) {
+      if (s.length === 10 || s.length === 12 || s.length === 13) {
+        const n = Number(s);
+        const ms = s.length === 10 ? n * 1000 : n;
+        if (Number.isFinite(ms) && ms > 0 && ms <= MAX_EPOCH_MS) {
+          const dt = new DateCtor(ms);
+          if (Number.isFinite(dt.getTime())) {
+            return { kind: 'instant', date: dt, ymd: '', raw: s };
+          }
+        }
+      }
+      return { kind: 'raw', date: null, ymd: '', raw: s };
+    }
+    // 3. Re-parsed exported Markdown / SQLite explicit UTC strings ("YYYY-MM-DD HH:mm[:ss[.sss...]] UTC|GMT|Z")
+    const utcMatch = s.match(/^(\d{4}-\d{2}-\d{2})[ T](\d{2}:\d{2}(?::\d{2}(?:\.\d+)?)?)\s*(?:UTC|GMT|Z)$/i);
+    if (utcMatch) {
+      const baseTime = utcMatch[2].replace(/\.(\d{3})\d+$/, '.$1');
+      const timePart = baseTime.length === 5 ? `${baseTime}:00` : baseTime;
+      const dt = new DateCtor(`${utcMatch[1]}T${timePart}Z`);
+      if (Number.isFinite(dt.getTime())) {
+        return { kind: 'instant', date: dt, ymd: '', raw: s };
+      }
+    }
+    // 4. Standard ISO-8601 / RFC2822 strings (guard against V8 Date.parse('Step 1') -> 2001-01-01 quirk)
+    const looksLikeDatetime =
+      /^\d{4}-\d{2}-\d{2}[T ]\d{2}:\d{2}/.test(s) ||
+      /\b\d{4}\b.*\b\d{1,2}:\d{2}\b|\b\d{1,2}:\d{2}\b.*\b\d{4}\b/.test(s);
+    if (looksLikeDatetime) {
+      const normIso = s.replace(/(\d{2}:\d{2}:\d{2}\.\d{3})\d+(?=(?:Z|[+-]\d{2}:?\d{2})$)/i, '$1');
+      const dt = new DateCtor(normIso);
+      if (Number.isFinite(dt.getTime())) {
+        return { kind: 'instant', date: dt, ymd: '', raw: s };
+      }
+    }
+    return { kind: 'raw', date: null, ymd: '', raw: s };
+  }
+
+  function fmtLocalOffset(dt) {
+    const offMin = -dt.getTimezoneOffset();
+    const sign = offMin >= 0 ? '+' : '-';
+    const abs = Math.abs(offMin);
+    return `UTC${sign}${pad2(Math.floor(abs / 60))}:${pad2(abs % 60)}`;
+  }
+
+  function fmtDatePartsLocal(dt, withSeconds = false) {
+    const y = pad4Year(dt.getFullYear());
+    const m = pad2(dt.getMonth() + 1);
+    const d = pad2(dt.getDate());
+    const hh = pad2(dt.getHours());
+    const mm = pad2(dt.getMinutes());
+    if (!withSeconds) return `${y}-${m}-${d} ${hh}:${mm}`;
+    const ss = pad2(dt.getSeconds());
+    return `${y}-${m}-${d} ${hh}:${mm}:${ss}`;
+  }
+
+  function fmtBrowserTime(input, { seconds = false, includeOffset = false, fallback = '' } = {}) {
+    const parsed = parseFlexibleTimestamp(input);
+    if (parsed.kind === 'empty') return fallback;
+    if (parsed.kind === 'date-only') return parsed.ymd;
+    if (parsed.kind === 'raw') return parsed.raw;
+    const base = fmtDatePartsLocal(parsed.date, seconds);
+    return includeOffset ? `${base} ${fmtLocalOffset(parsed.date)}` : base;
+  }
+
+  function fmtBrowserTimeTitle(input) {
+    const parsed = parseFlexibleTimestamp(input);
+    if (parsed.kind !== 'instant') return '';
+    const localFull = fmtDatePartsLocal(parsed.date, true);
+    const offset = fmtLocalOffset(parsed.date);
+    const utcIso = parsed.date.toISOString().replace(/\.\d{3}Z$/, 'Z').replace('T', ' ').replace('Z', ' UTC');
+    return `${localFull} (${offset}) · ${utcIso}`;
+  }
+
+  function fmtBrowserTimeRange(startRaw, endRaw) {
+    const sTxt = fmtBrowserTime(startRaw, { seconds: false, fallback: '' });
+    const eTxt = fmtBrowserTime(endRaw, { seconds: false, fallback: '' });
+    if (sTxt && eTxt) return sTxt === eTxt ? sTxt : `${sTxt} ~ ${eTxt}`;
+    return sTxt || eTxt || '';
+  }
+
+  function ymdToBrowserDayIso(ymd, isEnd = false) {
+    const m = String(ymd || '').trim().match(/^(\d{4})-(\d{2})-(\d{2})$/);
+    if (!m) return '';
+    const DateCtor = getDateCtor();
+    const y = Number(m[1]);
+    const mo = Number(m[2]);
+    const da = Number(m[3]);
+    const probe = new DateCtor(`${m[1]}-${m[2]}-${m[3]}T00:00:00.000Z`);
+    if (
+      !Number.isFinite(probe.getTime()) ||
+      probe.getUTCFullYear() !== y ||
+      probe.getUTCMonth() !== mo - 1 ||
+      probe.getUTCDate() !== da
+    ) {
+      return '';
+    }
+    if (!isEnd) {
+      const startDt = localDayStartDate(DateCtor, y, mo - 1, da);
+      return Number.isFinite(startDt.getTime()) ? fmtBoundIso(DateCtor, startDt) : '';
+    }
+    const nextUtc = new DateCtor(probe.getTime() + 86400000);
+    const nextStart = localDayStartDate(DateCtor, nextUtc.getUTCFullYear(), nextUtc.getUTCMonth(), nextUtc.getUTCDate());
+    if (!Number.isFinite(nextStart.getTime())) return '';
+    const endDt = new DateCtor(nextStart.getTime() - 1);
+    return Number.isFinite(endDt.getTime()) ? fmtBoundIso(DateCtor, endDt) : '';
+  }
+
+  global.ArchiveViewerTime = {
+    parseFlexibleTimestamp,
+    fmtLocalOffset,
+    fmtBrowserTime,
+    fmtBrowserTimeTitle,
+    fmtBrowserTimeRange,
+    ymdToBrowserDayIso,
+  };
 
   function getActiveDateBounds() {
     const preset = state.datePreset;
     if (!preset) return { since: '', until: '' };
-    const now = new Date();
-    if (preset === 'today') {
-      return { since: fmtDateLocal(now), until: '' };
-    }
-    if (preset === '7d') {
-      const d = new Date(now.getTime() - 6 * 86400000);
-      return { since: fmtDateLocal(d), until: '' };
-    }
-    if (preset === '30d') {
-      const d = new Date(now.getTime() - 29 * 86400000);
-      return { since: fmtDateLocal(d), until: '' };
+    const DateCtor = getDateCtor();
+    const now = new DateCtor();
+    if (preset === 'today' || preset === '7d' || preset === '30d') {
+      const spanDays = preset === 'today' ? 0 : preset === '7d' ? 6 : 29;
+      const startWall = makeLocalWallDate(DateCtor, now.getFullYear(), now.getMonth(), now.getDate() - spanDays, 12, 0, 0, 0);
+      const startYmd = `${pad4Year(startWall.getFullYear())}-${pad2(startWall.getMonth() + 1)}-${pad2(startWall.getDate())}`;
+      const todayYmd = `${pad4Year(now.getFullYear())}-${pad2(now.getMonth() + 1)}-${pad2(now.getDate())}`;
+      return {
+        since: ymdToBrowserDayIso(startYmd, false),
+        until: ymdToBrowserDayIso(todayYmd, true),
+      };
     }
     if (preset === 'custom') {
-      return { since: state.since, until: state.until };
+      return {
+        since: state.since ? ymdToBrowserDayIso(state.since, false) : '',
+        until: state.until ? ymdToBrowserDayIso(state.until, true) : '',
+      };
     }
     return { since: '', until: '' };
   }
@@ -281,6 +534,10 @@
     dr.options[3].textContent = t('date30d');
     dr.options[4].textContent = t('dateCustom');
     $('lblRegex').textContent = t('regex');
+    if ($('lblHideSettled')) $('lblHideSettled').textContent = t('hideSettled');
+    if (!isHelp && state.lastSession) {
+      setViewerSettledBadge(Boolean(state.lastSession.settled), state.lastSession.settledAt || '');
+    }
     $('btnSearch').textContent = t('search');
     $('btnReset').textContent = t('reset');
     $('btnCompare').textContent = t('compare');
@@ -322,6 +579,16 @@
     $('btnBrowseWs').textContent = t('browseWs');
     $('btnCopyId').textContent = t('copyId');
     $('btnExport').textContent = t('exportMd');
+    if ($('lblExportFm')) $('lblExportFm').textContent = t('exportFmLabel');
+    if ($('lblExportTs')) $('lblExportTs').textContent = t('exportTsLabel');
+    if ($('btnExportOpts')) {
+      $('btnExportOpts').title = t('exportOptsTitle');
+      $('btnExportOpts').setAttribute('aria-label', t('exportOptsTitle'));
+    }
+    if ($('activeTasksToggle')) {
+      $('activeTasksToggle').title = t('activeTasksToggleTitle');
+      $('activeTasksToggle').setAttribute('aria-label', t('activeTasksToggleTitle'));
+    }
     $('btnRecall').textContent = t('recall');
     $('lblRecallRestart').textContent = t('recallRestart');
     $('btnOutline').textContent = isHelp ? t('helpOutlineBtn') : t('outline');
@@ -341,10 +608,443 @@
     scopeSel.options[2].textContent = t('scopeAll');
     if ($('emptyMsg')) $('emptyMsg').textContent = state.sources.length ? t('emptyHint') : t('noSources');
     updateStarButton();
+    updateActiveChromeBadges();
+  }
+
+  function setExportControlsVisible(visible) {
+    $('btnExport')?.classList.toggle('vk-hidden', !visible);
+    $('exportGroup')?.classList.toggle('vk-hidden', !visible);
+    if (!visible) {
+      $('exportOptsMenu')?.classList.add('vk-hidden');
+      $('btnExportOpts')?.setAttribute('aria-expanded', 'false');
+    }
+  }
+
+  function loadExportOpts() {
+    try {
+      const raw = JSON.parse(localStorage.getItem(EXPORT_OPTS_KEY) || '{}');
+      if (raw && typeof raw === 'object') {
+        state.exportOpts = {
+          frontmatter: raw.frontmatter !== false,
+          timestamps: raw.timestamps !== false,
+        };
+      }
+    } catch {
+      state.exportOpts = { frontmatter: true, timestamps: true };
+    }
+    if ($('chkExportFm')) $('chkExportFm').checked = state.exportOpts.frontmatter;
+    if ($('chkExportTs')) $('chkExportTs').checked = state.exportOpts.timestamps;
+  }
+
+  function saveExportOpts() {
+    try {
+      localStorage.setItem(EXPORT_OPTS_KEY, JSON.stringify(state.exportOpts));
+    } catch {}
+  }
+
+  function loadHideSettledPref() {
+    try {
+      state.hideSettled = localStorage.getItem(HIDE_SETTLED_KEY) === '1';
+    } catch {
+      state.hideSettled = false;
+    }
+    if ($('hideSettled')) $('hideSettled').checked = state.hideSettled;
+  }
+
+  function saveHideSettledPref() {
+    try {
+      localStorage.setItem(HIDE_SETTLED_KEY, state.hideSettled ? '1' : '0');
+    } catch {}
+  }
+
+  function setViewerSettledBadge(settled, settledAt = '') {
+    const badge = $('vSettledBadge');
+    if (!badge) return;
+    badge.classList.toggle('vk-hidden', !settled);
+    if (settled) {
+      const settledTip = fmtBrowserTimeTitle(settledAt) || fmtBrowserTime(settledAt, { seconds: true, includeOffset: true });
+      badge.title = settledTip ? `${t('settledBadgeTitle')}: ${settledTip}` : t('settledBadgeTitle');
+    } else {
+      badge.title = '';
+    }
+  }
+
+  function loadActivePanelPref() {
+    try {
+      if (typeof sessionStorage !== 'undefined') {
+        state.activePanelCollapsed = sessionStorage.getItem(ACTIVE_COLLAPSED_KEY) === '1';
+      }
+    } catch {
+      state.activePanelCollapsed = false;
+    }
+  }
+
+  function saveActivePanelPref() {
+    try {
+      if (typeof sessionStorage !== 'undefined') {
+        sessionStorage.setItem(ACTIVE_COLLAPSED_KEY, state.activePanelCollapsed ? '1' : '0');
+      }
+    } catch {}
+  }
+
+  function formatElapsed(iso, nowMs = Date.now()) {
+    if (!iso) return '00:00';
+    const startMs = Date.parse(iso);
+    if (!Number.isFinite(startMs)) return '00:00';
+    const totalSec = Math.max(0, Math.floor((nowMs - startMs) / 1000));
+    const hrs = Math.floor(totalSec / 3600);
+    const mins = Math.floor((totalSec % 3600) / 60);
+    const secs = totalSec % 60;
+    const pad = n => String(n).padStart(2, '0');
+    return hrs > 0 ? `${hrs}:${pad(mins)}:${pad(secs)}` : `${pad(mins)}:${pad(secs)}`;
+  }
+
+  function tickStopwatches() {
+    const nowMs = Date.now();
+    const seen = new Set();
+    const lists = [
+      document.querySelectorAll?.('[data-started-at]'),
+      $('activeTasksList')?.querySelectorAll?.('[data-started-at]'),
+      $('messages')?.querySelectorAll?.('[data-started-at]'),
+    ];
+    for (const nodes of lists) {
+      if (!nodes) continue;
+      for (const el of nodes) {
+        if (!el || seen.has(el)) continue;
+        seen.add(el);
+        const ts = el.dataset?.startedAt || el.getAttribute?.('data-started-at') || '';
+        if (ts) el.textContent = formatElapsed(ts, nowMs);
+      }
+    }
+  }
+
+  function stopActiveTicker() {
+    if (activeTickTimer) {
+      if (typeof global.clearInterval === 'function') global.clearInterval(activeTickTimer);
+      else clearTimeout(activeTickTimer);
+      activeTickTimer = null;
+    }
+  }
+
+  function stopActivePolling() {
+    if (activePollTimer) {
+      clearTimeout(activePollTimer);
+      activePollTimer = null;
+    }
+    stopActiveTicker();
+  }
+
+  function syncActiveTicker() {
+    const needsTick = !document.hidden && (state.activeTasks.length > 0 || Boolean(state.lastSession?.activeRun));
+    if (!needsTick) {
+      stopActiveTicker();
+      return;
+    }
+    if (activeTickTimer) return;
+    if (typeof global.setInterval === 'function') {
+      activeTickTimer = global.setInterval(tickStopwatches, 1000);
+      activeTickTimer?.unref?.();
+    }
+  }
+
+  function activeTaskStateLabel(task) {
+    if (task.state === 'waiting') return t('activeWaiting');
+    if (task.state === 'queued') return t('activeQueued');
+    return t('activeRunning');
+  }
+
+  function updateActiveChromeBadges() {
+    const cnt = state.activeTasks.length;
+    const tabEl = $('tabSessions');
+    if (tabEl) {
+      tabEl.textContent = cnt > 0 ? `${t('tabSessions')} (${cnt})` : t('tabSessions');
+    }
+    const sbBtn = $('btnToggleSidebar');
+    if (sbBtn && sbBtn.textContent) {
+      const clean = sbBtn.textContent.replace(/\s*⚡\d+$/, '');
+      sbBtn.textContent = cnt > 0 ? `${clean} ⚡${cnt}` : clean;
+    }
+  }
+
+  function renderActiveTasksPanel() {
+    const panel = $('activeTasksPanel');
+    const listEl = $('activeTasksList');
+    const titleEl = $('activeTasksTitle');
+    const toggleBtn = $('activeTasksToggle');
+    if (!panel || !listEl) return;
+
+    if (!state.activeTasks.length) {
+      panel.classList.add('vk-hidden');
+      listEl.innerHTML = '';
+      if (titleEl) titleEl.textContent = t('activeTasksTitle', { n: 0 });
+      updateActiveChromeBadges();
+      return;
+    }
+
+    panel.classList.remove('vk-hidden');
+    panel.classList.toggle('collapsed', Boolean(state.activePanelCollapsed));
+    if (titleEl) titleEl.textContent = t('activeTasksTitle', { n: state.activeTasks.length });
+    if (toggleBtn) {
+      toggleBtn.textContent = state.activePanelCollapsed ? '▾' : '▴';
+      toggleBtn.setAttribute('aria-expanded', state.activePanelCollapsed ? 'false' : 'true');
+    }
+
+    listEl.innerHTML = state.activeTasks.map(task => {
+      const isSelected = state.selectedId === task.id && (!state.selectedSource || state.selectedSource === task.source);
+      const started = task.startedAt || task.requestedAt || '';
+      const prefix = task.isSubagent ? `${t('activeSubagentPrefix')} · ` : '';
+      return `
+        <div class="active-task-card state-${esc(task.state)}${task.stale ? ' stale' : ''}${isSelected ? ' active' : ''}" role="button" tabindex="0" data-active-task-id="${esc(task.id)}" data-active-task-src="${esc(task.source)}">
+          <div class="active-task-top">
+            <span class="aav-pulse-dot state-${esc(task.state)}" aria-hidden="true"></span>
+            <span class="active-task-name">${esc(prefix + (task.title || task.id))}</span>
+            <span class="badge aav-stopwatch" data-started-at="${esc(started)}">${esc(formatElapsed(started))}</span>
+          </div>
+          <div class="active-task-meta">
+            <span class="badge aav-live-badge ${task.state === 'waiting' ? 'waiting' : ''}">${esc(activeTaskStateLabel(task))}</span>
+            ${task.stale ? `<span class="badge warn">${esc(t('activeStale'))}</span>` : ''}
+            ${task.group ? `<span class="badge">${esc(task.group)}</span>` : ''}
+            ${task.model ? `<span class="badge">${esc(task.model)}</span>` : ''}
+            ${task.queuedCount > 0 ? `<span class="badge">${esc(t('activeQueuedSuffix', { n: task.queuedCount }))}</span>` : ''}
+          </div>
+          ${task.latestAction ? `<div class="active-task-action">${esc(task.latestAction)}</div>` : ''}
+        </div>
+      `;
+    }).join('');
+
+    listEl.querySelectorAll('[data-active-task-id]').forEach(card => {
+      card.addEventListener('click', () => {
+        const src = card.dataset.activeTaskSrc || 't3';
+        const tid = card.dataset.activeTaskId;
+        if (tid) openSession(src, tid);
+      });
+    });
+    updateActiveChromeBadges();
+  }
+
+  function hasActiveTasksCapability() {
+    return state.sources.some(s => Boolean(s.capabilities?.activeTasks));
+  }
+
+  function scheduleNextActivePoll() {
+    if (activePollTimer) {
+      clearTimeout(activePollTimer);
+      activePollTimer = null;
+    }
+    if (document.hidden || !hasActiveTasksCapability()) return;
+    const delayMs = state.activeTasks.length > 0 ? 4000 : 12000;
+    activePollTimer = setTimeout(() => {
+      activePollTimer = null;
+      pollActiveTasks().catch(() => {});
+    }, delayMs);
+    activePollTimer?.unref?.();
+  }
+
+  function taskProgressSig(tItem) {
+    if (!tItem) return '';
+    return [
+      tItem.runId || '',
+      tItem.state || '',
+      tItem.status || '',
+      tItem.updatedAt || '',
+      tItem.latestAction || '',
+      tItem.pendingKind || '',
+      String(tItem.queuedCount ?? 0),
+      tItem.draftUpdatedAt || '',
+      String(tItem.draftLength ?? 0),
+    ].join('|');
+  }
+
+  function canAutoRefreshRenderedSession() {
+    const cur = state.lastSession;
+    if (!cur || state.viewingHelp) return false;
+    if (renderedSessionViewSeq === 0 || renderedSessionViewSeq !== mainViewReqSeq) return false;
+    if (state.selectedId !== cur.id) return false;
+    if (state.selectedSource && state.selectedSource !== cur.source) return false;
+    return true;
+  }
+
+  function syncSessionListLiveBadges(prevMap = null) {
+    const listEl = $('list');
+    if (!listEl) return;
+    const cards = listEl.querySelectorAll?.('.item') || [];
+    let handledRealMeta = false;
+    let changedVisibleCard = false;
+
+    for (const card of cards) {
+      const src = card.dataset?.src || '';
+      const sid = card.dataset?.id || '';
+      if (!src || !sid) continue;
+      const key = `${src}:${sid}`;
+      const liveTask = state.activeTasksMap.get(key) || null;
+      const prevTask = prevMap ? (prevMap.get(key) || null) : null;
+      if (Boolean(liveTask) !== Boolean(prevTask) || liveTask?.state !== prevTask?.state) {
+        changedVisibleCard = true;
+      }
+      const metaEl = card.querySelector?.('.item-meta');
+      if (!metaEl || !metaEl.classList?.contains?.('item-meta')) continue;
+      handledRealMeta = true;
+      const existing = metaEl.querySelector?.('[data-live-badge="1"], .aav-live-badge');
+      const hasRealBadge = Boolean(existing && existing.classList?.contains?.('aav-live-badge'));
+      if (!liveTask) {
+        if (hasRealBadge) existing.remove?.();
+        continue;
+      }
+      const badgeCls = `badge aav-live-badge${liveTask.state === 'waiting' ? ' waiting' : ''}`;
+      const badgeTxt = `⚡ ${activeTaskStateLabel(liveTask)}`;
+      if (hasRealBadge) {
+        existing.className = badgeCls;
+        existing.setAttribute?.('data-live-badge', '1');
+        existing.textContent = badgeTxt;
+      } else if (typeof metaEl.insertAdjacentHTML === 'function') {
+        metaEl.insertAdjacentHTML(
+          'afterbegin',
+          `<span class="${badgeCls}" data-live-badge="1">${esc(badgeTxt)}</span>`,
+        );
+      } else if (typeof document.createElement === 'function' && typeof metaEl.insertBefore === 'function') {
+        const sp = document.createElement('span');
+        sp.className = badgeCls;
+        sp.setAttribute?.('data-live-badge', '1');
+        sp.textContent = badgeTxt;
+        metaEl.insertBefore(sp, metaEl.firstChild || null);
+      }
+    }
+
+    if (!handledRealMeta && changedVisibleCard) {
+      if (state.activeSource === '__starred__') {
+        renderStarredList();
+      } else if (
+        state.listItems.length > 0 &&
+        state.activeSource &&
+        !['__all__', '__mcp__', '__addon__'].includes(state.activeSource)
+      ) {
+        const loadMoreHtml = state.listHasMore
+          ? `<div class="aav-load-more-wrap"><button type="button" id="btnLoadMore" class="aav-load-more-btn" data-load-more="1">${esc(t('loadMore', { shown: state.listItems.length, total: state.listTotal }))}</button></div>`
+          : '';
+        listEl.innerHTML =
+          state.listItems.map(it => renderSessionCardHtml(it, state.activeSource, Boolean(state.q))).join('') +
+          loadMoreHtml;
+        listEl.querySelectorAll('.item').forEach(el => {
+          el.addEventListener('click', () => openSession(state.activeSource, el.dataset.id));
+        });
+        listEl.querySelectorAll('[data-load-more]').forEach(btn => {
+          btn.addEventListener('click', () => loadList({ append: true }));
+        });
+      }
+    }
+  }
+
+  async function pollActiveTasks({ refreshOpen = true } = {}) {
+    if (!hasActiveTasksCapability()) {
+      stopActivePolling();
+      const prevMap = state.activeTasksMap;
+      state.activeTasks = [];
+      state.activeTasksMap = new Map();
+      renderActiveTasksPanel();
+      syncSessionListLiveBadges(prevMap);
+      return;
+    }
+    const reqSeq = ++activePollReqSeq;
+    try {
+      const r = await apiFetch('/api/active-tasks');
+      const data = await readApiJson(r);
+      if (reqSeq !== activePollReqSeq) return;
+      const rawItems = Array.isArray(data.items) ? data.items : [];
+      const errorSources = new Set(
+        (Array.isArray(data.errors) ? data.errors : [])
+          .map(e => String(e?.source || '').trim())
+          .filter(Boolean),
+      );
+      const prevMap = state.activeTasksMap;
+      const nextMap = new Map();
+      for (const it of rawItems) {
+        nextMap.set(`${it.source}:${it.id}`, it);
+      }
+      if (errorSources.size > 0) {
+        for (const [key, prevTask] of prevMap.entries()) {
+          if (errorSources.has(prevTask.source) && !nextMap.has(key)) {
+            nextMap.set(key, prevTask);
+          }
+        }
+      }
+
+      const disappearedKeys = [];
+      for (const [key, prevTask] of prevMap.entries()) {
+        if (!nextMap.has(key) && !errorSources.has(prevTask.source)) {
+          disappearedKeys.push(key);
+        }
+      }
+
+      const mergedItems = [...nextMap.values()];
+      if (errorSources.size > 0 && mergedItems.length > 1) {
+        const stateOrder = { waiting: 0, running: 1, queued: 2 };
+        mergedItems.sort((a, b) => {
+          const staleDiff = Number(Boolean(a.stale)) - Number(Boolean(b.stale));
+          if (staleDiff !== 0) return staleDiff;
+          const stateDiff = (stateOrder[a.state] ?? 9) - (stateOrder[b.state] ?? 9);
+          if (stateDiff !== 0) return stateDiff;
+          const updDiff = String(b.updatedAt || '').localeCompare(String(a.updatedAt || ''));
+          if (updDiff !== 0) return updDiff;
+          return String(a.id || '').localeCompare(String(b.id || ''));
+        });
+      }
+
+      state.activeTasks = mergedItems;
+      state.activeTasksMap = nextMap;
+      if ($('activeTasksPollBadge') && data.polledAt) {
+        $('activeTasksPollBadge').textContent = String(data.polledAt).slice(11, 19);
+      }
+      renderActiveTasksPanel();
+      renderSourceBar();
+      syncSessionListLiveBadges(prevMap);
+      syncActiveTicker();
+
+      const canRefresh = canAutoRefreshRenderedSession();
+      const openKey = canRefresh ? `${state.lastSession.source}:${state.lastSession.id}` : '';
+
+      if (disappearedKeys.length > 0) {
+        refreshHealth().catch(() => {});
+        if (state.activeSource === '__all__') {
+          loadCrossSourceList().catch(() => {});
+        } else if (state.activeSource && !['__starred__', '__mcp__', '__addon__'].includes(state.activeSource)) {
+          refreshSingleSourceGroupsAndList(state.activeSource).catch(() => {});
+        }
+        if (refreshOpen && openKey && disappearedKeys.includes(openKey)) {
+          await openSession(state.lastSession.source, state.lastSession.id, { preserveScroll: true });
+        }
+      } else if (openKey && nextMap.has(openKey)) {
+        const curTask = nextMap.get(openKey);
+        const curSig = taskProgressSig(curTask);
+        if (!refreshOpen) {
+          state.lastSession._lastPolledTaskSig = curSig;
+        } else if (curSig !== state.lastSession._lastPolledTaskSig) {
+          await openSession(state.lastSession.source, state.lastSession.id, { preserveScroll: true });
+        }
+      }
+    } catch (err) {
+      if (err?.isAuth) {
+        stopActivePolling();
+        return;
+      }
+    } finally {
+      if (reqSeq === activePollReqSeq) {
+        scheduleNextActivePoll();
+      }
+    }
   }
 
   function activeSourceObj() {
     return state.sources.find(s => s.id === state.activeSource) || null;
+  }
+
+  function supportsSettledFilter() {
+    if (state.activeSource === '__all__') {
+      return state.sources.some(s => Boolean(s.capabilities?.settledFilter));
+    }
+    if (!state.activeSource || ['__starred__', '__mcp__', '__addon__'].includes(state.activeSource)) {
+      return false;
+    }
+    return Boolean(activeSourceObj()?.capabilities?.settledFilter);
   }
 
   function syncToolbarControls() {
@@ -357,15 +1057,18 @@
     const hideRole = isMcp || isAddon || isStar || (!isAll && !caps.roleFilter);
     const hideRegex = isMcp || isAddon || isStar || (!isAll && !caps.regex);
     const hideDate = isMcp || isAddon || isStar;
+    const showHideSettled = supportsSettledFilter();
     $('role').classList.toggle('vk-hidden', hideRole);
     $('regexWrap').classList.toggle('vk-hidden', hideRegex);
+    $('hideSettledWrap')?.classList.toggle('vk-hidden', !showHideSettled);
+    if ($('hideSettled')) $('hideSettled').checked = state.hideSettled;
     $('dateRange').classList.toggle('vk-hidden', hideDate);
     const showCustomDate = !hideDate && state.datePreset === 'custom';
     $('dateSince').classList.toggle('vk-hidden', !showCustomDate);
     $('dateUntil').classList.toggle('vk-hidden', !showCustomDate);
     $('mcpMode').classList.toggle('vk-hidden', !isMcp);
     $('mcpScope').classList.toggle('vk-hidden', !isMcp);
-    const hasFilters = !hideRole || !hideRegex || !hideDate || isMcp;
+    const hasFilters = !hideRole || !hideRegex || !hideDate || showHideSettled || isMcp;
     $('filterSep').classList.toggle('vk-hidden', !hasFilters);
     $('filterZone').classList.toggle('vk-hidden', !hasFilters);
     const mcpConfigured = Boolean(state.health?.mcp?.configured);
@@ -383,13 +1086,17 @@
     const bar = $('sourceBar');
     const pills = [];
     if (state.sources.length > 1) {
-      pills.push(`<button type="button" class="src-pill ${state.activeSource === '__all__' ? 'active' : ''}" data-src="__all__">${esc(t('allSources'))}</button>`);
+      const totalActive = state.activeTasks.length;
+      const allLiveBadge = totalActive > 0 ? ` <span class="badge aav-live-badge">⚡${totalActive}</span>` : '';
+      pills.push(`<button type="button" class="src-pill ${state.activeSource === '__all__' ? 'active' : ''}" data-src="__all__">${esc(t('allSources'))}${allLiveBadge}</button>`);
       pills.push('<span class="src-sep" aria-hidden="true"></span>');
     }
     for (const s of state.sources) {
       const h = state.health?.sources?.find(x => x.id === s.id);
       const cnt = h && typeof h.count === 'number' ? ` (${h.count})` : '';
-      pills.push(`<button type="button" class="src-pill ${state.activeSource === s.id ? 'active' : ''}" data-src="${esc(s.id)}">${esc(s.label)}${cnt}</button>`);
+      const activeForSrc = state.activeTasks.filter(x => x.source === s.id).length;
+      const liveBadge = activeForSrc > 0 ? ` <span class="badge aav-live-badge">⚡${activeForSrc}</span>` : '';
+      pills.push(`<button type="button" class="src-pill ${state.activeSource === s.id ? 'active' : ''}" data-src="${esc(s.id)}">${esc(s.label)}${cnt}${liveBadge}</button>`);
     }
     if (state.sources.length) {
       pills.push('<span class="src-sep" aria-hidden="true"></span>');
@@ -411,8 +1118,11 @@
     if (srcId === '__mcp__' && !state.health?.mcp?.configured) {
       srcId = '__addon__';
     }
+    listReqSeq++;
+    groupReqSeq++;
     state.activeSource = srcId;
     state.group = '';
+    resetSingleSourcePagination();
     renderSourceBar();
     syncToolbarControls();
     const keepHelpDoc = srcId === '__addon__' ? null : (state.viewingHelp || null);
@@ -429,21 +1139,18 @@
       global.ViewerKit.syncUrlParams({ source: srcId, doc: keepHelpDoc });
     }
     if (srcId === '__addon__') {
-      listReqSeq++;
       $('groupBar').innerHTML = '';
       $('statusLine').textContent = t('statusAddon');
       await openAddonOnboarding();
       return;
     }
     if (srcId === '__mcp__') {
-      listReqSeq++;
       $('groupBar').innerHTML = '';
       $('statusLine').textContent = state.health?.mcp?.profileLabel || 'MCP Search';
       renderMcpList(state.mcpHits);
       return;
     }
     if (srcId === '__starred__') {
-      listReqSeq++;
       $('groupBar').innerHTML = '';
       renderStarredList();
       return;
@@ -453,8 +1160,11 @@
       if (!opts.skipList) await loadCrossSourceList();
       return;
     }
-    await loadGroups();
-    if (!opts.skipList) await loadList();
+    if (opts.skipList) {
+      await loadGroups();
+      return;
+    }
+    await refreshSingleSourceGroupsAndList(srcId);
   }
 
   /* ---------------- Contextual Nudge & Optional Add-on Onboarding ---------------- */
@@ -524,7 +1234,8 @@
     const regexActiveForScope = Boolean(
       state.regex && (sourceId === '__all__' || activeSourceObj()?.capabilities?.regex),
     );
-    const hasFilters = Boolean(state.role || state.datePreset || state.since || state.until || state.group || regexActiveForScope);
+    const hideSettledActive = Boolean(state.hideSettled && supportsSettledFilter());
+    const hasFilters = Boolean(state.role || state.datePreset || state.since || state.until || state.group || regexActiveForScope || hideSettledActive);
     if (hasFilters) hints.push(t('diagFiltersHint'));
     if (!hints.length) return '';
 
@@ -551,19 +1262,22 @@
     const viewSeq = ++mainViewReqSeq;
     setHelpModeUI(null);
     state.lastSession = null;
+    renderedSessionViewSeq = 0;
     updateStarButton();
     setOutlineVisible(false);
     setInFindVisible(false);
+    setViewerSettledBadge(false);
     $('viewerHead').classList.remove('vk-hidden');
     $('vTitle').textContent = t('addonTitle');
     $('vSub').textContent = t('addonSub');
+    $('vSub').title = '';
     $('btnBrowseWs').classList.add('vk-hidden');
     $('btnRecall').classList.add('vk-hidden');
     $('recallRestartWrap').classList.add('vk-hidden');
     $('btnOutline').classList.add('vk-hidden');
     $('btnInFind').classList.add('vk-hidden');
     $('btnCopyId').classList.add('vk-hidden');
-    $('btnExport').classList.add('vk-hidden');
+    setExportControlsVisible(false);
 
     const box = $('messages');
     box.innerHTML = `<div class="empty">${esc(t('loading'))}</div>`;
@@ -695,14 +1409,18 @@
     const bar = $('groupBar');
     if (!src || !src.capabilities?.groups) {
       bar.innerHTML = '';
-      return;
+      return { applied: seq === groupReqSeq };
     }
     const targetSrcId = src.id;
     try {
-      const r = await apiFetch(`/api/sources/${encodeURIComponent(src.id)}/groups`);
+      const qs = state.hideSettled && src.capabilities?.settledFilter ? '?exclude_settled=1' : '';
+      const r = await apiFetch(`/api/sources/${encodeURIComponent(src.id)}/groups${qs}`);
       const j = await readApiJson(r);
-      if (seq !== groupReqSeq || state.activeSource !== targetSrcId) return;
+      if (seq !== groupReqSeq || state.activeSource !== targetSrcId) return { applied: false };
       const items = j.items || [];
+      if (state.group && !items.some(g => g.id === state.group)) {
+        state.group = '';
+      }
       const total = items.reduce((a, b) => a + (b.count || 0), 0);
       const pills = [{ id: '', label: `${t('all')} (${total})` }].concat(
         items.map(g => ({ id: g.id, label: `${g.label} (${g.count})` })),
@@ -713,13 +1431,24 @@
       bar.querySelectorAll('.pill').forEach(el => {
         el.addEventListener('click', () => {
           state.group = el.dataset.grp;
-          loadGroups();
-          loadList();
+          refreshSingleSourceGroupsAndList(targetSrcId);
         });
       });
+      return { applied: true };
     } catch {
-      if (state.activeSource === targetSrcId) bar.innerHTML = '';
+      if (seq === groupReqSeq && state.activeSource === targetSrcId) {
+        bar.innerHTML = '';
+        return { applied: true };
+      }
+      return { applied: false };
     }
+  }
+
+  async function refreshSingleSourceGroupsAndList(expectedSrc = state.activeSource) {
+    if (!expectedSrc || ['__all__', '__starred__', '__mcp__', '__addon__'].includes(expectedSrc)) return;
+    const grpRes = await loadGroups();
+    if (!grpRes?.applied || state.activeSource !== expectedSrc) return;
+    await loadList();
   }
 
   /**
@@ -761,20 +1490,30 @@
       : it.tier === 'cold'
         ? '<span class="pill cold">COLD</span>'
         : '';
+    const liveTask = state.activeTasksMap?.get(`${sourceId}:${it.id}`);
+    const liveBadge = liveTask
+      ? `<span class="badge aav-live-badge ${liveTask.state === 'waiting' ? 'waiting' : ''}" data-live-badge="1">⚡ ${esc(activeTaskStateLabel(liveTask))}</span>`
+      : '';
     const starMark = isStarred(sourceId, it.id) ? '⭐ ' : '';
     const isActive = state.selectedId === it.id && (!state.selectedSource || state.selectedSource === sourceId);
+    const settledTip = it.settledAt ? fmtBrowserTimeTitle(it.settledAt) || it.settledAt : '';
+    const rawCardTs = (it.lastMessageAt || it.updatedAt) || '';
+    const cardTs = fmtBrowserTime(rawCardTs, { seconds: false });
+    const cardTsTip = fmtBrowserTimeTitle(rawCardTs);
     // Keep `<div class="item..." data-id="..." data-src="..."` prefix order intact for VM harness compatibility
     return `
       <div class="item ${isActive ? 'active' : ''}" data-id="${esc(it.id)}" data-src="${esc(sourceId)}" role="button" tabindex="0">
         <div class="item-title">${starMark}${showHighlight ? highlightText(it.title, state.q, state.regex) : esc(it.title)}</div>
         <div class="item-meta">
+          ${liveBadge}
           ${tierBadge}
           ${it.group ? `<span class="badge">${esc(it.group)}</span>` : ''}
           ${it.role ? `<span class="badge">${esc(it.role)}</span>` : ''}
           ${typeof it.messageCount === 'number' ? `<span>${it.messageCount} msgs</span>` : ''}
           ${it.sizeKB ? `<span>${it.sizeKB} KB</span>` : ''}
           ${it.archived ? '<span class="badge arch">ARCH</span>' : ''}
-          <span>${esc((it.updatedAt || '').slice(0, 16).replace('T', ' '))}</span>
+          ${it.settled ? `<span class="badge settled"${settledTip ? ` title="${esc(settledTip)}"` : ''}>SETTLED</span>` : ''}
+          ${cardTs ? `<span class="aav-item-ts"${cardTsTip ? ` title="${esc(cardTsTip)}"` : ''}>${esc(cardTs)}</span>` : ''}
         </div>
         ${it.snippet ? `<div class="item-snip">${showHighlight ? highlightText(it.snippet, state.q, state.regex) : esc(it.snippet)}</div>` : ''}
       </div>
@@ -806,6 +1545,7 @@
     if (state.q) params.set('q', state.q);
     if (state.role) params.set('role', state.role);
     if (state.regex) params.set('regex', '1');
+    if (state.hideSettled && supportsSettledFilter()) params.set('exclude_settled', '1');
     const { since, until } = getActiveDateBounds();
     if (since) params.set('since', since);
     if (until) params.set('until', until);
@@ -815,7 +1555,7 @@
     try {
       const r = await apiFetch('/api/search?' + params.toString());
       const data = await readApiJson(r);
-      if (seq !== listReqSeq) return;
+      if (seq !== listReqSeq || state.activeSource !== '__all__') return;
       const allResults = data.results || [];
       const groups = allResults.filter(g => g.items && g.items.length > 0);
       const failed = allResults.filter(g => g.error);
@@ -893,51 +1633,95 @@
         bindNudgeButtons(listEl);
         return;
       }
+      const perSourceCap = state.q ? 25 : 15;
       listEl.innerHTML = errHtml + unsupportedBannerHtml + groups.map(g => {
         const truncSuffix = g.truncated ? ' · ⚠' : '';
-        const hdr = `<div class="aav-group-hdr"><span>${esc(g.label)}</span><span>${g.count} · ${esc(g.engine)}${truncSuffix}</span></div>`;
+        const hitSourceCap = Boolean(g.hasMore || g.truncated || g.count >= perSourceCap);
+        const countLabel = typeof g.total === 'number' && g.total > g.count ? `${g.count}/${g.total}` : `${g.count}`;
+        const jumpBtn = hitSourceCap
+          ? `<button type="button" class="aav-group-more-btn" data-jump-src="${esc(g.source)}">${esc(t('viewAllInSource'))}</button>`
+          : '';
+        const hdr = `<div class="aav-group-hdr"><span>${esc(g.label)}</span><span class="aav-group-hdr-right"><span>${countLabel} · ${esc(g.engine)}${truncSuffix}</span>${jumpBtn}</span></div>`;
         const rows = g.items.map(it => renderSessionCardHtml(it, g.source, Boolean(state.q))).join('');
         return hdr + rows;
       }).join('') + nudgeHtml;
       listEl.querySelectorAll('.item').forEach(el => {
         el.addEventListener('click', () => openSession(el.dataset.src, el.dataset.id));
       });
+      listEl.querySelectorAll('[data-jump-src]').forEach(btn => {
+        btn.addEventListener('click', () => selectSource(btn.dataset.jumpSrc));
+      });
       bindNudgeButtons(listEl);
     } catch (err) {
-      if (seq !== listReqSeq || err?.isAuth) return;
+      if (seq !== listReqSeq || state.activeSource !== '__all__' || err?.isAuth) return;
       const msg = err instanceof Error ? err.message : String(err);
       st.textContent = t('statusError', { err: msg });
       listEl.innerHTML = `<div class="aav-err-banner"><strong>${esc(t('queryErrorTitle'))}</strong><div>${esc(msg)}</div></div>`;
     }
   }
 
-  async function loadList() {
-    const seq = ++listReqSeq;
+  async function loadList({ append = false } = {}) {
     const src = activeSourceObj();
     const listEl = $('list');
     const st = $('statusLine');
     if (!src) {
+      resetSingleSourcePagination();
       st.textContent = '';
       listEl.innerHTML = `<div class="empty">${esc(t('noSources'))}</div>`;
       return;
     }
+
+    if (!append) {
+      resetSingleSourcePagination();
+    } else {
+      if (state.loadingMore || !state.listHasMore) return;
+      state.loadingMore = true;
+      const moreBtn = listEl.querySelector('#btnLoadMore');
+      if (moreBtn) {
+        moreBtn.disabled = true;
+        moreBtn.textContent = t('loadingMore');
+      }
+    }
+
+    const reqOffset = append ? state.listOffset : 0;
+    const seq = ++listReqSeq;
 
     const params = new URLSearchParams();
     if (state.group) params.set('group', state.group);
     if (state.q) params.set('q', state.q);
     if (state.role && src.capabilities?.roleFilter) params.set('role', state.role);
     if (state.regex && src.capabilities?.regex) params.set('regex', '1');
+    if (state.hideSettled && src.capabilities?.settledFilter) params.set('exclude_settled', '1');
     const { since, until } = getActiveDateBounds();
     if (since) params.set('since', since);
     if (until) params.set('until', until);
     params.set('limit', '150');
+    if (reqOffset > 0) params.set('offset', String(reqOffset));
 
-    st.textContent = t('loading');
+    if (!append) st.textContent = t('loading');
     try {
       const r = await apiFetch(`/api/sources/${encodeURIComponent(src.id)}/sessions?` + params.toString());
       const data = await readApiJson(r);
-      if (seq !== listReqSeq) return;
-      const items = data.items || [];
+      if (seq !== listReqSeq || state.activeSource !== src.id) return;
+      const pageItems = data.items || [];
+      if (append) {
+        const seenIds = new Set(state.listItems.map(x => x.id));
+        for (const it of pageItems) {
+          if (!seenIds.has(it.id)) {
+            seenIds.add(it.id);
+            state.listItems.push(it);
+          }
+        }
+        state.listOffset = reqOffset + pageItems.length;
+      } else {
+        state.listItems = [...pageItems];
+        state.listOffset = pageItems.length;
+      }
+      const items = state.listItems;
+      state.listTotal = typeof data.total === 'number' ? data.total : items.length;
+      state.listHasMore = Boolean(data.hasMore) && pageItems.length > 0;
+      state.loadingMore = false;
+
       const isSearch = data.mode === 'search';
       const usedIndexedScan = Boolean(
         isSearch && !state.regex && data.engine === 'scan' && !NON_LOCAL_INDEX_SOURCES.has(src.id),
@@ -956,9 +1740,14 @@
         });
       }
 
+      const showPagedCount = state.listHasMore || state.listTotal > items.length;
       let statusTxt = isSearch
-        ? t('statusSearch', { q: state.q, engine: data.engine || 'scan', n: items.length })
-        : t('statusList', { n: items.length });
+        ? (showPagedCount
+            ? t('statusSearchPaged', { q: state.q, engine: data.engine || 'scan', shown: items.length, total: state.listTotal })
+            : t('statusSearch', { q: state.q, engine: data.engine || 'scan', n: items.length }))
+        : (showPagedCount
+            ? t('statusListPaged', { shown: items.length, total: state.listTotal })
+            : t('statusList', { n: items.length }));
       if (runtimeFallback) statusTxt += t('statusIndexFallback');
       if (data.truncated) statusTxt += t('statusTruncated');
       st.textContent = statusTxt;
@@ -975,19 +1764,42 @@
         const diagHtml = isSearch
           ? buildZeroHitDiagHtml({ sourceId: src.id, engines: [data.engine], indexFallback: runtimeFallback })
           : '';
-        listEl.innerHTML = `<div class="empty">${esc(isSearch ? t('noResults') : t('noSessions'))}</div>` + diagHtml + nudgeHtml;
+        const zeroScanCapHtml = data.truncated
+          ? `<div class="aav-scan-cap-note" role="status">${esc(t('scanCapZeroNote'))}</div>`
+          : '';
+        listEl.innerHTML = `<div class="empty">${esc(isSearch ? t('noResults') : t('noSessions'))}</div>` + diagHtml + zeroScanCapHtml + nudgeHtml;
         bindNudgeButtons(listEl);
         return;
       }
 
-      listEl.innerHTML = items.map(it => renderSessionCardHtml(it, src.id, data.mode === 'search')).join('') + nudgeHtml;
+      const loadMoreHtml = state.listHasMore
+        ? `<div class="aav-load-more-wrap"><button type="button" id="btnLoadMore" class="aav-load-more-btn" data-load-more="1">${esc(t('loadMore', { shown: items.length, total: state.listTotal }))}</button></div>`
+        : '';
+      const scanCapNoteHtml = !state.listHasMore && data.truncated
+        ? `<div class="aav-scan-cap-note" role="status">${esc(t('scanCapFooterNote', { shown: items.length }))}</div>`
+        : '';
+
+      listEl.innerHTML = items.map(it => renderSessionCardHtml(it, src.id, data.mode === 'search')).join('') + loadMoreHtml + scanCapNoteHtml + nudgeHtml;
       listEl.querySelectorAll('.item').forEach(el => {
         el.addEventListener('click', () => openSession(src.id, el.dataset.id));
       });
+      listEl.querySelectorAll('[data-load-more]').forEach(btn => {
+        btn.addEventListener('click', () => loadList({ append: true }));
+      });
       bindNudgeButtons(listEl);
     } catch (err) {
-      if (seq !== listReqSeq || err?.isAuth) return;
+      if (seq !== listReqSeq || state.activeSource !== src.id || err?.isAuth) return;
+      state.loadingMore = false;
       const msg = err instanceof Error ? err.message : String(err);
+      if (append && state.listItems.length > 0) {
+        const moreBtn = listEl.querySelector('#btnLoadMore');
+        if (moreBtn) {
+          moreBtn.disabled = false;
+          moreBtn.textContent = t('loadMore', { shown: state.listItems.length, total: state.listTotal });
+        }
+        showToast(msg);
+        return;
+      }
       st.textContent = t('statusError', { err: msg });
       listEl.innerHTML = `<div class="aav-err-banner"><strong>${esc(t('queryErrorTitle'))} (${esc(src.label)})</strong><div>${esc(msg)}</div></div>`;
     }
@@ -1001,7 +1813,14 @@
     msgs.forEach((m, idx) => {
       if (m.role === 'user') {
         const txt = String(m.text || '').replace(/\s+/g, ' ').trim();
-        prompts.push({ idx, num: prompts.length + 1, text: txt.slice(0, 90), ts: (m.createdAt || '').slice(0, 16).replace('T', ' ') });
+        const rawPromptTs = m.createdAt || '';
+        prompts.push({
+          idx,
+          num: prompts.length + 1,
+          text: txt.slice(0, 90),
+          ts: fmtBrowserTime(rawPromptTs, { seconds: false }),
+          tsTitle: fmtBrowserTimeTitle(rawPromptTs),
+        });
       }
     });
     if (!prompts.length) {
@@ -1011,7 +1830,7 @@
     listEl.innerHTML = prompts.map(p => `
       <div class="aav-outline-item" role="button" tabindex="0" data-midx="${p.idx}">
         <span class="aav-outline-num">#${p.num}</span>${esc(p.text)}
-        ${p.ts ? `<span class="aav-outline-ts">${esc(p.ts)}</span>` : ''}
+        ${p.ts ? `<span class="aav-outline-ts"${p.tsTitle ? ` title="${esc(p.tsTitle)}"` : ''}>${esc(p.ts)}</span>` : ''}
       </div>
     `).join('');
     listEl.querySelectorAll('.aav-outline-item').forEach(el => {
@@ -1167,17 +1986,20 @@
       state.prevSessionRef = { source: state.lastSession.source, id: state.lastSession.id };
     }
     state.lastSession = null;
+    renderedSessionViewSeq = 0;
     setHelpModeUI(normalizedKey);
     updateStarButton();
+    setViewerSettledBadge(false);
     global.ViewerKit.syncUrlParams({ doc: normalizedKey, session: null, sessionSource: null });
     $('viewerHead').classList.remove('vk-hidden');
     const defaultFiles = { guide: 'docs/USER-GUIDE.md', manual: 'docs/MANUAL.md', readme: 'README.md' };
     $('vSub').textContent = `v${state.health?.version || '0.3.1'} · ${defaultFiles[normalizedKey]}`;
+    $('vSub').title = '';
     $('btnBrowseWs').classList.add('vk-hidden');
     $('btnRecall').classList.add('vk-hidden');
     $('recallRestartWrap').classList.add('vk-hidden');
     $('btnCopyId').classList.add('vk-hidden');
-    $('btnExport').classList.add('vk-hidden');
+    setExportControlsVisible(false);
     $('btnOutline').classList.remove('vk-hidden');
     $('btnInFind').classList.remove('vk-hidden');
 
@@ -1281,25 +2103,54 @@
     }
   }
 
-  async function openSession(sourceId, sid) {
+  async function openSession(sourceId, sid, { preserveScroll = false } = {}) {
     const viewSeq = ++mainViewReqSeq;
+    const prevScrollTop = preserveScroll ? ($('messages')?.scrollTop || 0) : 0;
     setHelpModeUI(null);
     state.selectedId = sid;
     state.selectedSource = sourceId;
     document.querySelectorAll('#list .item').forEach(el => {
       el.classList.toggle('active', el.dataset.id === sid && (!sourceId || el.dataset.src === sourceId));
     });
+    document.querySelectorAll?.('#activeTasksList [data-active-task-id]')?.forEach?.(el => {
+      el.classList.toggle('active', el.dataset.activeTaskId === sid && (!sourceId || el.dataset.activeTaskSrc === sourceId));
+    });
     let d;
     try {
       const r = await apiFetch(`/api/sources/${encodeURIComponent(sourceId)}/sessions/${encodeURIComponent(sid)}`);
       d = await readApiJson(r);
     } catch (err) {
-      if (viewSeq === mainViewReqSeq && !err?.isAuth) showToast(err instanceof Error ? err.message : String(err));
+      if (viewSeq === mainViewReqSeq) {
+        if (
+          state.lastSession &&
+          !state.viewingHelp &&
+          state.selectedId === state.lastSession.id &&
+          (!state.selectedSource || state.selectedSource === state.lastSession.source)
+        ) {
+          renderedSessionViewSeq = viewSeq;
+        }
+        if (!err?.isAuth) showToast(err instanceof Error ? err.message : String(err));
+      }
       return;
     }
     if (viewSeq !== mainViewReqSeq) return;
 
+    const trackedTask = state.activeTasksMap?.get(`${sourceId}:${sid}`);
+    if (trackedTask) {
+      d._lastPolledTaskSig = taskProgressSig(trackedTask);
+    } else if (d.activeRun) {
+      const lastStep = Array.isArray(d.activeRun.steps) && d.activeRun.steps.length
+        ? d.activeRun.steps[d.activeRun.steps.length - 1]
+        : null;
+      d._lastPolledTaskSig = taskProgressSig({
+        ...d.activeRun,
+        latestAction: lastStep?.summary || (d.activeRun.pendingKind ? `⏸ ${d.activeRun.pendingKind}` : ''),
+        draftUpdatedAt: d.activeRun.streamingDraft?.updatedAt || '',
+        draftLength: d.activeRun.streamingDraft?.text?.length || 0,
+      });
+    }
     state.lastSession = d;
+    renderedSessionViewSeq = viewSeq;
     const viewSrc = state.activeSource || sourceId;
     global.ViewerKit.syncUrlParams({
       source: viewSrc,
@@ -1310,20 +2161,24 @@
 
     $('viewerHead').classList.remove('vk-hidden');
     $('vTitle').textContent = d.title;
+    setViewerSettledBadge(Boolean(d.settled), d.settledAt || '');
+    const sessionRangeTxt = fmtBrowserTimeRange(d.createdAt, d.updatedAt);
+    const sessionRangeTips = [fmtBrowserTimeTitle(d.createdAt), fmtBrowserTimeTitle(d.updatedAt)].filter(Boolean);
     $('vSub').textContent = [
       d.source,
       d.group,
       d.id,
       d.provider,
-      `${(d.createdAt || '').slice(0, 16)} ~ ${(d.updatedAt || '').slice(0, 16)}`,
+      sessionRangeTxt,
       `${(d.messages || []).length} msgs`,
     ].filter(Boolean).join(' · ');
+    $('vSub').title = sessionRangeTips.length ? [...new Set(sessionRangeTips)].join(' ~ ') : '';
 
     updateStarButton();
     $('btnOutline').classList.remove('vk-hidden');
     $('btnInFind').classList.remove('vk-hidden');
     $('btnCopyId').classList.remove('vk-hidden');
-    $('btnExport').classList.remove('vk-hidden');
+    setExportControlsVisible(true);
 
     const wsBtn = $('btnBrowseWs');
     if (d.workspace && (d.workspace.startsWith('/') || /^[A-Za-z]:[\\/]/.test(d.workspace))) {
@@ -1362,41 +2217,106 @@
       showToast(t('copiedId'));
     };
     $('btnExport').onclick = () => {
-      global.location.href = `/api/sources/${encodeURIComponent(sourceId)}/sessions/${encodeURIComponent(sid)}/export.md`;
+      const qs = new URLSearchParams();
+      if (!state.exportOpts.frontmatter) qs.set('frontmatter', '0');
+      if (!state.exportOpts.timestamps) qs.set('timestamps', '0');
+      const suffix = qs.toString();
+      global.location.href = `/api/sources/${encodeURIComponent(sourceId)}/sessions/${encodeURIComponent(sid)}/export.md${suffix ? '?' + suffix : ''}`;
     };
 
     const box = $('messages');
     const msgs = d.messages || [];
     renderOutline(msgs);
-    if (!msgs.length) {
+    if (!msgs.length && !d.activeRun) {
       box.innerHTML = `<div class="empty">${esc(t('noSessions'))}</div>`;
+      syncActiveTicker();
       return;
     }
 
     const baseDir = d.workspace && (d.workspace.startsWith('/') || /^[A-Za-z]:[\\/]/.test(d.workspace)) ? d.workspace : '';
-    box.innerHTML = msgs.map((m, idx) => {
+    const msgsHtml = msgs.map((m, idx) => {
       const rendered = global.ViewerKit.renderMarkdownHtml(m.text, {
         breaks: sourceId === 't3',
         baseDir,
         highlightQuery: state.q,
         isRegex: state.regex,
       });
+      const msgTs = fmtBrowserTime(m.createdAt || '', { seconds: true });
+      const msgTsTip = fmtBrowserTimeTitle(m.createdAt || '');
       return `
         <article class="msg vk-readable-center ${m.role === 'user' ? 'user' : 'assistant'}" data-msg-idx="${idx}">
           <div class="msg-head">
             <span class="msg-role">${esc(m.role)}</span>
-            <span>${esc((m.createdAt || '').replace('T', ' ').replace('Z', ' UTC'))}</span>
+            ${msgTs ? `<span class="msg-ts"${msgTsTip ? ` title="${esc(msgTsTip)}"` : ''}>${esc(msgTs)}</span>` : ''}
           </div>
           <div class="msg-body vk-md">${rendered.html}</div>
         </article>
       `;
     }).join('');
 
+    let activeBannerHtml = '';
+    if (d.activeRun) {
+      const ar = d.activeRun;
+      const stateKey = ar.state === 'waiting' ? 'activeWaiting' : ar.state === 'queued' ? 'activeQueued' : 'activeRunning';
+      const parentBtnHtml = d.isSubagent && d.parentThreadId
+        ? `<button type="button" class="aav-parent-btn" id="btnOpenParentThread" data-parent-tid="${esc(d.parentThreadId)}">${esc(t('activeParentBtn'))}</button>`
+        : '';
+      const stepsHtml = Array.isArray(ar.steps) && ar.steps.length
+        ? `<div class="aav-active-steps">
+             <div class="aav-active-steps-title">${esc(t('activeStepsTitle'))}</div>
+             ${ar.steps.map(st => `
+               <div class="aav-active-step">
+                 <span class="badge">${esc(st.status || '')}</span>
+                 <span>${esc(st.summary || '')}</span>
+               </div>
+             `).join('')}
+           </div>`
+        : '';
+      const draftRendered = ar.streamingDraft?.text
+        ? global.ViewerKit.renderMarkdownHtml(ar.streamingDraft.text, { breaks: sourceId === 't3', baseDir })
+        : null;
+      const draftHtml = draftRendered
+        ? `<div class="aav-streaming-draft">
+             <div class="aav-streaming-head">${esc(t('activeStreamingDraft'))}</div>
+             <div class="msg-body vk-md">${draftRendered.html}</div>
+           </div>`
+        : '';
+      const started = ar.startedAt || ar.requestedAt || '';
+      activeBannerHtml = `
+        <section class="aav-active-run-banner vk-readable-center${ar.stale ? ' stale' : ''}" id="activeRunBanner">
+          <div class="aav-active-run-head">
+            <div class="aav-active-run-title">
+              <span class="aav-pulse-dot state-${esc(ar.state || 'running')}" aria-hidden="true"></span>
+              <strong>${esc(t('activeRunBannerTitle'))}</strong>
+              <span class="badge aav-live-badge ${ar.state === 'waiting' ? 'waiting' : ''}">${esc(t(stateKey))}</span>
+              ${ar.stale ? `<span class="badge warn">${esc(t('activeStale'))}</span>` : ''}
+              ${ar.pendingKind ? `<span class="badge warn">${esc(ar.pendingKind)}</span>` : ''}
+              ${ar.queuedCount > 0 ? `<span class="badge">${esc(t('activeQueuedSuffix', { n: ar.queuedCount }))}</span>` : ''}
+            </div>
+            <div class="aav-active-run-meta">
+              ${ar.provider || ar.model ? `<span class="badge">${esc([ar.provider, ar.model].filter(Boolean).join(' / '))}</span>` : ''}
+              <span class="badge aav-stopwatch" data-started-at="${esc(started)}">${esc(formatElapsed(started))}</span>
+              ${parentBtnHtml}
+            </div>
+          </div>
+          ${stepsHtml}
+          ${draftHtml}
+        </section>
+      `;
+    }
+
+    box.innerHTML = msgsHtml + activeBannerHtml;
+    const parentBtn = box.querySelector?.('#btnOpenParentThread');
+    if (parentBtn && d.parentThreadId) {
+      parentBtn.addEventListener('click', () => openT3Thread(d.parentThreadId));
+    }
+
     global.ViewerKit.bindContainerInteractions(box, (fp, ln) => openFile(fp, ln, true), showToast, {
       onOpenThread: tid => openT3Thread(tid),
     });
     global.ViewerKit.renderMermaidIn(box);
-    box.scrollTop = 0;
+    box.scrollTop = preserveScroll ? prevScrollTop : 0;
+    syncActiveTicker();
     if (state.showInFind && $('inFindInp').value.trim()) runInSessionFind();
   }
 
@@ -1552,13 +2472,15 @@
     try {
       const r = await apiFetch(`/api/mcp/search?q=${encodeURIComponent(q)}&mode=${encodeURIComponent(mode)}&scope=${encodeURIComponent(scope)}&max_results=20`);
       const j = await readApiJson(r);
+      syncHealthAfterMcpCall(true);
       if (seq !== listReqSeq) return;
       state.mcpHits = j.hits || [];
       state.mcpTrace = j;
       $('statusLine').textContent = `${j.toolName} · ${state.mcpHits.length} hits · ${j.elapsedMs} ms`;
       renderMcpList(state.mcpHits);
     } catch (err) {
-      if (seq !== listReqSeq || err?.isAuth) return;
+      if (!err?.isAuth) syncHealthAfterMcpCall(false);
+      if (seq !== listReqSeq || state.activeSource !== '__mcp__' || err?.isAuth) return;
       const msg = err instanceof Error ? err.message : String(err);
       state.mcpHits = [];
       $('statusLine').textContent = t('statusError', { err: msg });
@@ -1605,15 +2527,17 @@
     state.lastSession = null;
     updateStarButton();
     setOutlineVisible(false);
+    setViewerSettledBadge(false);
     $('viewerHead').classList.remove('vk-hidden');
     $('vTitle').textContent = hit.title || hit.path;
     $('vSub').textContent = `[${hit.repo}] ${hit.path}`;
+    $('vSub').title = '';
     $('btnBrowseWs').classList.add('vk-hidden');
     $('btnRecall').classList.add('vk-hidden');
     $('recallRestartWrap').classList.add('vk-hidden');
     $('btnOutline').classList.add('vk-hidden');
     $('btnCopyId').classList.add('vk-hidden');
-    $('btnExport').classList.add('vk-hidden');
+    setExportControlsVisible(false);
     const box = $('messages');
 
     if (hit.inlineMarkdown && hit.path === 'mcp-response.md') {
@@ -1622,16 +2546,21 @@
     }
 
     box.innerHTML = `<div class="empty">${esc(t('loading'))}</div>`;
+    let synced = false;
     try {
       const qs = new URLSearchParams({ repo: hit.repo || '', path: hit.path || '' });
       if (hit.uri) qs.set('uri', hit.uri);
       if (hit.normSid) qs.set('sid', hit.normSid);
       const r = await apiFetch('/api/mcp/doc?' + qs.toString());
       const j = await r.json();
+      const ok = Boolean(r.ok && j?.ok);
+      synced = true;
+      syncHealthAfterMcpCall(ok);
       if (viewSeq !== mainViewReqSeq) return;
-      if (!j.ok) throw new Error(j.error || 'Failed to read doc');
+      if (!ok) throw new Error(j?.error || 'Failed to read doc');
       renderMarkdownDocumentInViewer(j.markdown);
     } catch (e) {
+      if (!synced && !e?.isAuth) syncHealthAfterMcpCall(false);
       if (viewSeq !== mainViewReqSeq || e?.isAuth) return;
       if (hit.inlineMarkdown) {
         renderMarkdownDocumentInViewer(hit.inlineMarkdown);
@@ -1648,15 +2577,20 @@
     const scope = $('mcpScope').value;
     const btn = $('btnCompare');
     btn.disabled = true;
+    let synced = false;
     try {
       const r = await apiFetch(`/api/mcp/compare?q=${encodeURIComponent(q)}&scope=${encodeURIComponent(scope)}&max_results=15`);
       const data = await r.json();
+      const ok = Boolean(r.ok && data?.ok);
+      synced = true;
+      syncHealthAfterMcpCall(ok);
       if (viewSeq !== mainViewReqSeq) return;
-      if (!data.ok) throw new Error(data.error || 'Compare failed');
+      if (!ok) throw new Error(data?.error || 'Compare failed');
       setHelpModeUI(null);
       state.lastSession = null;
       updateStarButton();
       setOutlineVisible(false);
+      setViewerSettledBadge(false);
       $('viewerHead').classList.remove('vk-hidden');
       $('btnBrowseWs').classList.add('vk-hidden');
       $('btnRecall').classList.add('vk-hidden');
@@ -1664,9 +2598,10 @@
       $('btnOutline').classList.add('vk-hidden');
       $('btnInFind').classList.add('vk-hidden');
       $('btnCopyId').classList.add('vk-hidden');
-      $('btnExport').classList.add('vk-hidden');
+      setExportControlsVisible(false);
       $('vTitle').textContent = `⚖️ 3-Way Hybrid RRF Comparison: "${q}"`;
       $('vSub').textContent = `FTS5 ${data.timings.docs}ms | Vector ${data.timings.semantic}ms | Hybrid ${data.timings.hybrid}ms`;
+      $('vSub').title = '';
       const diagBadge = d => {
         if (d === 'both_overlap') return '<span class="pill hot">both_overlap</span>';
         if (d === 'semantic_rescue') return '<span class="pill purp">semantic_rescue</span>';
@@ -1689,6 +2624,7 @@
         tr.addEventListener('click', () => openMcpDoc(data.rows[Number(tr.dataset.cidx)]));
       });
     } catch (e) {
+      if (!synced && !e?.isAuth) syncHealthAfterMcpCall(false);
       if (!e?.isAuth) showToast(e.message);
     } finally {
       btn.disabled = false;
@@ -1703,6 +2639,7 @@
     state.lastSession = null;
     updateStarButton();
     setOutlineVisible(false);
+    setViewerSettledBadge(false);
     $('viewerHead').classList.remove('vk-hidden');
     $('btnBrowseWs').classList.add('vk-hidden');
     $('btnRecall').classList.add('vk-hidden');
@@ -1710,9 +2647,10 @@
     $('btnOutline').classList.add('vk-hidden');
     $('btnInFind').classList.add('vk-hidden');
     $('btnCopyId').classList.add('vk-hidden');
-    $('btnExport').classList.add('vk-hidden');
+    setExportControlsVisible(false);
     $('vTitle').textContent = '🔬 MCP JSON-RPC Inspector';
     $('vSub').textContent = `Transport: ${mcp.transport || 'stdio'} · Profile: ${mcp.profile || '-'} · tools/list: ${mcp.toolsListSupported ? 'supported' : 'guarded'}`;
+    $('vSub').title = '';
     const qVal = $('q').value.trim() || 'archive';
     const box = $('messages');
     box.innerHTML = `
@@ -1726,28 +2664,42 @@
     $('dbgRunBtn').addEventListener('click', async () => {
       let args;
       try { args = JSON.parse($('dbgArgsTxt').value || '{}'); } catch (e) { return showToast(e.message); }
-      const r = await apiFetch('/api/mcp/call', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json', 'X-Archive-Viewer-CSRF': '1' },
-        body: JSON.stringify({ name: $('dbgToolSel').value, arguments: args }),
-      });
-      const j = await r.json();
-      if (!r.ok || !j.ok) {
-        const traceBoxes = j?.requestPayload
-          ? `<div class="insp-grid">
-              <div class="insp-box"><h4>Request (${esc(j.elapsedMs || 0)} ms)</h4><pre>${esc(JSON.stringify(j.requestPayload, null, 2))}</pre></div>
-              <div class="insp-box"><h4>Tool Error Output</h4><pre>${esc(j.rawText || j.error || '(error)')}</pre></div>
-            </div>`
-          : '';
-        $('dbgOut').innerHTML = `<div class="aav-err-banner"><strong>MCP Error</strong><div>${esc(j?.error || `HTTP ${r.status}`)}</div></div>` + traceBoxes;
-        return;
+      try {
+        const r = await apiFetch('/api/mcp/call', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json', 'X-Archive-Viewer-CSRF': '1' },
+          body: JSON.stringify({ name: $('dbgToolSel').value, arguments: args }),
+        });
+        let j = null;
+        try {
+          j = await r.json();
+        } catch {
+          j = { ok: false, error: `HTTP ${r.status}` };
+        }
+        const ok = Boolean(r.ok && j?.ok);
+        syncHealthAfterMcpCall(ok);
+        if (!ok) {
+          const traceBoxes = j?.requestPayload
+            ? `<div class="insp-grid">
+                <div class="insp-box"><h4>Request (${esc(j.elapsedMs || 0)} ms)</h4><pre>${esc(JSON.stringify(j.requestPayload, null, 2))}</pre></div>
+                <div class="insp-box"><h4>Tool Error Output</h4><pre>${esc(j.rawText || j.error || '(error)')}</pre></div>
+              </div>`
+            : '';
+          $('dbgOut').innerHTML = `<div class="aav-err-banner"><strong>MCP Error</strong><div>${esc(j?.error || `HTTP ${r.status}`)}</div></div>` + traceBoxes;
+          return;
+        }
+        $('dbgOut').innerHTML = `
+          <div class="insp-grid">
+            <div class="insp-box"><h4>Request (${esc(j.elapsedMs)} ms)</h4><pre>${esc(JSON.stringify(j.requestPayload, null, 2))}</pre></div>
+            <div class="insp-box"><h4>Raw Output</h4><pre>${esc(j.rawText || '(empty)')}</pre></div>
+          </div>
+        `;
+      } catch (e) {
+        if (e?.isAuth) return;
+        syncHealthAfterMcpCall(false);
+        const msg = e instanceof Error ? e.message : String(e);
+        $('dbgOut').innerHTML = `<div class="aav-err-banner"><strong>MCP Error</strong><div>${esc(msg)}</div></div>`;
       }
-      $('dbgOut').innerHTML = `
-        <div class="insp-grid">
-          <div class="insp-box"><h4>Request (${esc(j.elapsedMs)} ms)</h4><pre>${esc(JSON.stringify(j.requestPayload, null, 2))}</pre></div>
-          <div class="insp-box"><h4>Raw Output</h4><pre>${esc(j.rawText || '(empty)')}</pre></div>
-        </div>
-      `;
     });
   }
 
@@ -1795,13 +2747,13 @@
     badge.textContent =
       (hasWarnings ? '⚠ ' : '') +
       `${total} items` +
-      (j.mcp?.configured ? ` · ${j.mcp.ready ? t('mcpOnline') : t('mcpStandby')}` : '');
+      (j.mcp?.configured
+        ? ` · ${j.mcp.ready ? t('mcpOnline') : j.mcp.lastError ? t('mcpDisconnected') : t('mcpStandby')}`
+        : '');
   }
 
   function fmtStatusTime(iso) {
-    if (!iso || iso === '—') return '—';
-    const d = new Date(iso);
-    return Number.isNaN(d.getTime()) ? String(iso) : d.toLocaleString();
+    return fmtBrowserTime(iso, { seconds: true, fallback: '—' });
   }
 
   function renderStatusModalContent(modalBody, j, refreshError = '') {
@@ -1819,30 +2771,45 @@
       : (fts5.ok === false || li.fts5Supported === false)
         ? t('statusUnavail')
         : t('statusAvail');
-    const warnings = [];
-    if (li.degradedReason) warnings.push(`[local-index] ${li.degradedReason}`);
+    const rawWarnings = [];
+    if (li.degradedReason) rawWarnings.push(`[local-index] ${li.degradedReason}`);
     for (const s of sources) {
-      if (s.error) warnings.push(`[${s.id}] ${s.error}`);
-      for (const e of s.recentErrors || []) warnings.push(`[${s.id}] ${e}`);
+      if (s.error) rawWarnings.push(`[${s.id}] ${s.error}`);
+      for (const e of s.recentErrors || []) rawWarnings.push(`[${s.id}] ${e}`);
       const idxSrc = li.sources?.[s.id];
-      for (const e of idxSrc?.recentErrors || []) warnings.push(`[index:${s.id}] ${e}`);
+      for (const e of idxSrc?.recentErrors || []) rawWarnings.push(`[index:${s.id}] ${e}`);
     }
-    if (j?.mcp?.lastError) warnings.push(`[mcp] ${j.mcp.lastError}`);
+    if (j?.mcp?.lastError) rawWarnings.push(`[mcp] ${j.mcp.lastError}`);
+    const warnings = [...new Set(rawWarnings)];
+
+    const mcp = j?.mcp || {};
+    const mcpStateText = mcp.ready ? t('mcpOnline') : mcp.lastError ? t('statusMcpError') : t('mcpStandby');
+    const mcpProfileText = `${mcp.profileLabel || mcp.profile || 'auto'} (${mcp.transport || 'stdio'})`;
+    const mcpToolCount = String(Array.isArray(mcp.discoveredTools) ? mcp.discoveredTools.length : 0);
+    const mcpSectionHtml = !mcp.configured
+      ? `<div style="font-size:12px;color:var(--muted)">${esc(t('statusMcpUnconfigured'))}</div>`
+      : `<div class="aav-status-kv">
+          <span class="k">${esc(t('statusIndexState'))}</span><span class="v">${esc(mcpStateText)}</span>
+          <span class="k">${esc(t('statusMcpProfile'))}</span><span class="v">${esc(mcpProfileText)}</span>
+          <span class="k">${esc(t('statusMcpTools'))}</span><span class="v">${esc(mcpToolCount)}</span>
+        </div>${mcp.lastError ? `<div class="aav-status-err">${esc(mcp.lastError)}</div>` : ''}`;
 
     const srcRows = sources
       .map(s => {
         const idxSrc = li.sources?.[s.id];
         const skipped = Number(s.skippedCount || 0) + Number(idxSrc?.skipped || 0);
         const lastTs = idxSrc?.lastSyncAt || s.lastScanAt || '—';
+        const lastTsTip = fmtBrowserTimeTitle(lastTs);
         return `<tr>
           <td>${esc(s.label || s.id)}</td>
           <td>${esc(String(s.count ?? 0))}${s.truncated ? ' ⚠' : ''}</td>
           <td>${skipped > 0 ? `<span style="color:var(--warn)">${esc(String(skipped))}</span>` : '0'}</td>
-          <td style="font-family:var(--mono);font-size:11px">${esc(fmtStatusTime(lastTs))}</td>
+          <td style="font-family:var(--mono);font-size:11px"${lastTsTip ? ` title="${esc(lastTsTip)}"` : ''}>${esc(fmtStatusTime(lastTs))}</td>
         </tr>`;
       })
       .join('');
 
+    const lastSyncTip = li.lastSyncAt ? fmtBrowserTimeTitle(li.lastSyncAt) : '';
     const refreshBanner = refreshError
       ? `<div class="aav-status-err" style="margin-bottom:10px">${esc(t('statusRefreshFailed'))}: ${esc(refreshError)}</div>`
       : '';
@@ -1855,7 +2822,7 @@
           <span class="k">${esc(t('statusIndexState'))}</span><span class="v">${esc(idxState)}</span>
           <span class="k">${esc(t('statusFts5'))}</span><span class="v">${esc(fts5Text)}</span>
           <span class="k">${esc(t('statusIndexedDocs'))}</span><span class="v">${esc(String(li.indexedDocs ?? 0))}</span>
-          <span class="k">${esc(t('statusLastSync'))}</span><span class="v">${esc(li.lastSyncAt ? fmtStatusTime(li.lastSyncAt) : t('statusNeverSynced'))}</span>
+          <span class="k">${esc(t('statusLastSync'))}</span><span class="v"${lastSyncTip ? ` title="${esc(lastSyncTip)}"` : ''}>${esc(li.lastSyncAt ? fmtStatusTime(li.lastSyncAt) : t('statusNeverSynced'))}</span>
         </div>
         ${li.degradedReason ? `<div class="aav-status-warn">${esc(t('statusDegradedReason'))}: ${esc(li.degradedReason)}</div>` : ''}
       </div>
@@ -1870,6 +2837,10 @@
           </tr></thead>
           <tbody>${srcRows || '<tr><td colspan="4">—</td></tr>'}</tbody>
         </table>
+      </div>
+      <div class="aav-status-sec" id="aavStatusMcpSec">
+        <h4>${esc(t('statusMcpTitle'))}</h4>
+        ${mcpSectionHtml}
       </div>
       <div class="aav-status-sec">
         <h4>${esc(t('statusRecentWarnings'))}</h4>
@@ -1886,8 +2857,8 @@
     wrap.id = 'aavStatusModal';
     wrap.className = 'vk-modal-backdrop';
     wrap.innerHTML = `
-      <div class="vk-modal aav-status-modal" role="dialog" aria-modal="true" aria-label="${esc(t('statusModalTitle'))}">
-        <h3>${esc(t('statusModalTitle'))}</h3>
+      <div class="vk-modal aav-status-modal" id="aavStatusDialog" role="dialog" aria-modal="true" aria-labelledby="aavStatusModalTitle" aria-label="${esc(t('statusModalTitle'))}">
+        <h3 id="aavStatusModalTitle">${esc(t('statusModalTitle'))}</h3>
         <div id="aavStatusBody"></div>
         <div class="vk-modal-foot">
           <button class="vk-btn" id="aavStatusRefresh" type="button">${esc(t('statusRefresh'))}</button>
@@ -1922,20 +2893,75 @@
     doRefresh();
   }
 
+  function stopMcpStandbyPoll() {
+    if (mcpStandbyTimer) {
+      clearTimeout(mcpStandbyTimer);
+      mcpStandbyTimer = null;
+    }
+  }
+
+  function syncMcpStandbyPoll(j, { reset = false } = {}) {
+    if (reset) {
+      stopMcpStandbyPoll();
+      mcpStandbyAttempt = 0;
+    }
+    if (!j?.mcp?.configured || j.mcp.ready) {
+      stopMcpStandbyPoll();
+      mcpStandbyAttempt = 0;
+      return;
+    }
+    if (document.hidden || mcpStandbyTimer || mcpStandbyAttempt >= MCP_STANDBY_DELAYS_MS.length) {
+      return;
+    }
+    const delay = MCP_STANDBY_DELAYS_MS[mcpStandbyAttempt++];
+    mcpStandbyTimer = setTimeout(() => {
+      mcpStandbyTimer = null;
+      if (document.hidden) return;
+      refreshHealth().catch(() => {});
+    }, delay);
+    mcpStandbyTimer?.unref?.();
+  }
+
+  function syncHealthAfterMcpCall(succeeded) {
+    const mcp = state.health?.mcp;
+    if (!mcp?.configured) return;
+    if (succeeded) {
+      if (!mcp.ready || Boolean(mcp.lastError)) {
+        refreshHealth().catch(() => {});
+      }
+    } else if (mcp.ready || !mcp.lastError) {
+      refreshHealth().catch(() => {});
+    }
+  }
+
   async function refreshHealth() {
     const seq = ++healthReqSeq;
-    const r = await apiFetch('/api/health');
-    const j = await readApiJson(r);
+    let j;
+    try {
+      const r = await apiFetch('/api/health');
+      j = await readApiJson(r);
+    } catch (err) {
+      if (seq === healthReqSeq && !err?.isAuth) {
+        syncMcpStandbyPoll(state.health);
+      }
+      throw err;
+    }
     if (seq !== healthReqSeq) return;
     state.health = j;
     updateHealthBadge(j);
+    if ($('aavStatusModal') && $('aavStatusBody')) {
+      renderStatusModalContent($('aavStatusBody'), j);
+    }
     renderSourceBar();
     syncToolbarControls();
+    syncMcpStandbyPoll(j);
   }
 
   async function hotReloadAll({ silentToast = false } = {}) {
     const btn = $('btnReload');
     btn.disabled = true;
+    ++healthReqSeq;
+    stopMcpStandbyPoll();
     try {
       const r = await apiFetch('/api/admin/reload', {
         method: 'POST',
@@ -1943,10 +2969,18 @@
       });
       const j = await r.json();
       if (!j.ok) throw new Error(j.error || 'Reload failed');
+      ++healthReqSeq;
       state.health = j;
-      const srcRes = await apiFetch('/api/sources');
-      state.sources = (await srcRes.json()).sources || [];
       updateHealthBadge(j);
+      if ($('aavStatusModal') && $('aavStatusBody')) {
+        renderStatusModalContent($('aavStatusBody'), j);
+      }
+      renderSourceBar();
+      syncToolbarControls();
+      syncMcpStandbyPoll(j, { reset: true });
+      const srcRes = await apiFetch('/api/sources');
+      const srcJson = await readApiJson(srcRes);
+      state.sources = srcJson.sources || [];
       await global.ViewerKit.preloadRoots();
       if (fileBrowser) await fileBrowser.loadRoots();
       renderSourceBar();
@@ -1954,8 +2988,20 @@
       if (state.activeSource === '__all__') await loadCrossSourceList();
       else if (state.activeSource === '__starred__') renderStarredList();
       else if (state.activeSource && !['__mcp__', '__addon__'].includes(state.activeSource)) {
-        await loadGroups();
-        await loadList();
+        await refreshSingleSourceGroupsAndList(state.activeSource);
+      }
+      if (canAutoRefreshRenderedSession() && state.sources.some(s => s.id === state.lastSession.source)) {
+        await openSession(state.lastSession.source, state.lastSession.id, { preserveScroll: true });
+      }
+      if (hasActiveTasksCapability()) {
+        await pollActiveTasks({ refreshOpen: false });
+      } else {
+        stopActivePolling();
+        const prevMap = state.activeTasksMap;
+        state.activeTasks = [];
+        state.activeTasksMap = new Map();
+        renderActiveTasksPanel();
+        syncSessionListLiveBadges(prevMap);
       }
       if (!silentToast) showToast(t('reloaded'));
     } catch (e) {
@@ -1967,11 +3013,15 @@
 
   async function bootstrap() {
     loadBookmarks();
+    loadActivePanelPref();
+    loadExportOpts();
+    loadHideSettledPref();
     const [healthRes, srcRes] = await Promise.all([apiFetch('/api/health'), apiFetch('/api/sources')]);
     state.health = await healthRes.json();
     state.sources = (await srcRes.json()).sources || [];
     await global.ViewerKit.preloadRoots();
     updateHealthBadge(state.health);
+    syncMcpStandbyPoll(state.health, { reset: true });
 
     const urlP = global.ViewerKit.getUrlParams();
     const urlSrc = urlP.get('source');
@@ -2020,6 +3070,9 @@
       }
     }
     if (urlFile) workbench.openFile(urlFile, { line: urlLine, split: Boolean(urlSid || hasHelpDoc) });
+    if (hasActiveTasksCapability()) {
+      await pollActiveTasks({ refreshOpen: false });
+    }
   }
 
   /* ---------------- Event Bindings & Keyboard Shortcuts ---------------- */
@@ -2040,6 +3093,54 @@
   bindKeyboardActivate($('groupBar'), '.pill');
   bindKeyboardActivate($('outlineList'), '.aav-outline-item');
   bindKeyboardActivate($('messages'), 'tr[data-cidx]');
+  bindKeyboardActivate($('activeTasksList'), '[data-active-task-id]');
+
+  $('activeTasksToggle')?.addEventListener('click', () => {
+    state.activePanelCollapsed = !state.activePanelCollapsed;
+    saveActivePanelPref();
+    renderActiveTasksPanel();
+  });
+
+  $('btnExportOpts')?.addEventListener('click', ev => {
+    ev.stopPropagation();
+    const menu = $('exportOptsMenu');
+    if (!menu) return;
+    const isHidden = menu.classList.toggle('vk-hidden');
+    $('btnExportOpts')?.setAttribute('aria-expanded', isHidden ? 'false' : 'true');
+  });
+
+  $('chkExportFm')?.addEventListener('change', () => {
+    state.exportOpts.frontmatter = Boolean($('chkExportFm')?.checked);
+    saveExportOpts();
+  });
+
+  $('chkExportTs')?.addEventListener('change', () => {
+    state.exportOpts.timestamps = Boolean($('chkExportTs')?.checked);
+    saveExportOpts();
+  });
+
+  document.addEventListener('click', ev => {
+    const menu = $('exportOptsMenu');
+    const group = $('exportGroup');
+    if (!menu || menu.classList.contains('vk-hidden')) return;
+    if (group?.contains?.(ev.target)) return;
+    menu.classList.add('vk-hidden');
+    $('btnExportOpts')?.setAttribute('aria-expanded', 'false');
+  });
+
+  document.addEventListener('visibilitychange', () => {
+    if (document.hidden) {
+      stopActivePolling();
+      stopMcpStandbyPoll();
+    } else {
+      if (hasActiveTasksCapability()) {
+        pollActiveTasks().catch(() => {});
+      }
+      if (state.health?.mcp?.configured && !state.health?.mcp?.ready) {
+        syncMcpStandbyPoll(state.health, { reset: true });
+      }
+    }
+  });
 
   document.querySelectorAll('.side-tab').forEach(el => {
     el.addEventListener('click', () => switchSidebar(el.dataset.side));
@@ -2048,6 +3149,17 @@
   $('q').addEventListener('keydown', e => { if (e.key === 'Enter') triggerSearch(); });
   $('role').addEventListener('change', triggerSearch);
   $('regex').addEventListener('change', triggerSearch);
+  $('hideSettled')?.addEventListener('change', async () => {
+    state.hideSettled = Boolean($('hideSettled')?.checked);
+    saveHideSettledPref();
+    if (state.activeSource === '__all__') {
+      await loadCrossSourceList();
+    } else if (state.activeSource === '__starred__') {
+      renderStarredList();
+    } else if (state.activeSource && !['__mcp__', '__addon__'].includes(state.activeSource)) {
+      await refreshSingleSourceGroupsAndList(state.activeSource);
+    }
+  });
   $('dateRange').addEventListener('change', () => {
     state.datePreset = $('dateRange').value;
     syncToolbarControls();
@@ -2120,6 +3232,14 @@
     workbench?.refreshLabels?.();
     fileBrowser?.refreshLabels?.();
     if (state.health) updateHealthBadge(state.health);
+    if ($('aavStatusModal')) {
+      $('aavStatusDialog')?.setAttribute('aria-label', t('statusModalTitle'));
+      if ($('aavStatusModalTitle')) $('aavStatusModalTitle').textContent = t('statusModalTitle');
+      if ($('aavStatusRefresh')) $('aavStatusRefresh').textContent = t('statusRefresh');
+      if ($('aavStatusClose')) $('aavStatusClose').textContent = t('statusClose');
+      if ($('aavStatusBody') && state.health) renderStatusModalContent($('aavStatusBody'), state.health);
+    }
+    renderActiveTasksPanel();
     renderSourceBar();
     if (state.activeSource === '__addon__') {
       if (!state.viewingHelp) openAddonOnboarding();
@@ -2127,8 +3247,7 @@
     else if (state.activeSource === '__all__') loadCrossSourceList();
     else if (state.activeSource === '__starred__') renderStarredList();
     else if (state.activeSource && state.activeSource !== '__mcp__') {
-      loadGroups();
-      loadList();
+      refreshSingleSourceGroupsAndList(state.activeSource);
     }
   });
 
@@ -2154,6 +3273,12 @@
       return;
     }
     if (ev.key === 'Escape') {
+      const expMenu = $('exportOptsMenu');
+      if (expMenu && !expMenu.classList.contains('vk-hidden')) {
+        expMenu.classList.add('vk-hidden');
+        $('btnExportOpts')?.setAttribute('aria-expanded', 'false');
+        return;
+      }
       const sm = $('vkSettingsModal');
       if (sm) { sm.remove(); return; }
       const qm = $('aavQuickOpen');

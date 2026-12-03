@@ -9,11 +9,25 @@ WorkingDirectory=/opt/agent-archive-viewer
 Environment=HOST=127.0.0.1
 Environment=PORT=3080
 Environment=ARCHIVE_VIEWER_CONFIG=/etc/agent-archive-viewer/config.json
+Environment=ARCHIVE_VIEWER_INDEX_DB=/var/cache/agent-archive-viewer/search-index.sqlite
 ExecStart=/usr/bin/node /opt/agent-archive-viewer/bin/archive-viewer.mjs
-MemoryMax=256M
+# Micro-batched SQLite FTS5 sync bounds in-memory document extraction per batch; 512M provides headroom for multi-frame zstd decode & V8 heap
+MemoryHigh=384M
+MemoryMax=512M
 Restart=always
 RestartSec=3
 NoNewPrivileges=yes
+
+# Filesystem sandboxing with dedicated writable SQLite FTS5 cache directory:
+ProtectSystem=strict
+ProtectHome=read-only
+PrivateTmp=yes
+CacheDirectory=agent-archive-viewer
+CacheDirectoryMode=0700
+# NOTE: If DSH cold-session recall (sources.dsh.recallCmd / dsh-recall) is enabled, also set
+#       ReadWritePaths=<dsh-root>/state/.dsh (covers .dsh-recall.lock, sessions/, storages/,
+#       pinned-sessions.json, workspace.json, and atomic temporary siblings; note NoNewPrivileges=yes
+#       prevents privilege escalation for `dsh-recall --restart`).
 
 [Install]
 WantedBy=multi-user.target

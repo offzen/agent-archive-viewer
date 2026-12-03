@@ -2,7 +2,7 @@
 
 [![License](https://img.shields.io/badge/License-Apache--2.0-C21325)](LICENSE)
 [![CI](https://github.com/offzen/agent-archive-viewer/actions/workflows/ci.yml/badge.svg)](https://github.com/offzen/agent-archive-viewer/actions/workflows/ci.yml)
-[![Version](https://img.shields.io/badge/Version-v0.3.1-blue)](CHANGELOG.md)
+[![Version](https://img.shields.io/badge/Version-v0.3.2-blue)](CHANGELOG.md)
 [![Node](https://img.shields.io/badge/Node-%3E%3D22.16.0-success)](package.json)
 [![Dependencies](https://img.shields.io/badge/Dependencies-0-brightgreen)](package.json)
 
@@ -12,10 +12,10 @@ Zero-dependency, local-first Web workbench and CLI for browsing and full-text se
 
 - **Zero npm Runtime Dependencies**: Pure Node.js `>=22.16.0` ESM (unflagged built-in `node:sqlite` with FTS5, `node:http`, `node:test`), `<45 MiB` RAM, 100% offline front-end assets (GFM, syntax highlighting `highlight.js 11.12.0`, `DOMPurify 3.5.0`, lazy Mermaid `11.4.1`).
 - **Self-Contained Multi-Source Session Adapters & Built-in SQLite FTS5**:
-  - **T3 Code** (`statev2.sqlite` read-only with FTS5 trigram + CJK/regex fallback, `t3-context://` attachment resolution, `t3-thread://` cross-thread navigation).
-  - **DeepSeek Harness (DSH)** (hot + cold `.v4.jsonl.zstd` multi-frame decoding via `zstd -dc`, read-only `session-query.sqlite` FTS5 full-text search, optional `cold-catalog.sqlite`, and standalone `bin/dsh-recall.mjs`).
-  - **Markdown, Claude Code, Codex CLI, Gemini CLI, Aider & OpenCode** (read-only local transcript adapters backed by an automatic incremental SQLite FTS5 `trigram` local cache `~/.cache/agent-archive-viewer/search-index.sqlite`).
-  - **Cross-Source Search, Date-Range Filters & Local Bookmarks** (`🌐 All Sources` unified search, `Today / 7d / 30d / Custom` date filters, browser-persisted `⭐ Starred` bookmarks, session outline & in-session find).
+  - **T3 Code** (`statev2.sqlite` read-only with FTS5 trigram + CJK/regex fallback, live `⚡ Active Tasks` monitor & in-flight run banner, `SETTLED` badge & `Hide settled` filter, `lastMessageAt` conversational ordering, exact `scanCap + 1` truncation detection, `t3-context://` attachment resolution, `t3-thread://` cross-thread navigation).
+  - **DeepSeek Harness (DSH)** (hot + cold `.v4.jsonl.zstd` multi-frame decoding via `zstd -dc` with structured missing-`zstd` `503` & `>64 MiB` `413` guards, read-only `session-query.sqlite` FTS5 full-text search, optional `cold-catalog.sqlite`, and standalone `bin/dsh-recall.mjs`).
+  - **Markdown, Claude Code, Codex CLI, Gemini CLI, Aider & OpenCode** (read-only local transcript adapters backed by a micro-batched incremental SQLite FTS5 `trigram` local cache `~/.cache/agent-archive-viewer/search-index.sqlite` with automatic corrupt-cache self-healing, Codex bootstrap header stripping, and `archive-viewer index` CLI maintenance).
+  - **Cross-Source Search, Pagination, Date-Range Filters & Local Bookmarks** (`🌐 All Sources` unified search, server-side `limit`/`offset` pagination, browser-local timestamp rendering with UTC hover tooltips, DST-safe `Today / 7d / 30d / Custom` browser-timezone date filters, browser-persisted `⭐ Starred` bookmarks, session outline, in-session find, and redacted Markdown export with frontmatter/timestamp toggles).
 - **Split Workspace Markdown, Code, Diff & Image Viewer (`ViewerKit`)**:
   - Clickable `file://`, absolute, and relative `.md`/code links inside transcripts and documents;
   - Multi-tab drawer, drag-to-resize split view, in-file search & line jump, word wrap, Diff/Patch line coloring, safe inline Image/SVG preview (with sandboxed SVG CSP), keyboard shortcuts (`/` / `Ctrl+K` / `Ctrl+Shift+F` / `[` / `F1` / `?`), light/dark theme, EN/ZH toggle, built-in offline User Guide (`📖 Help`), and one-click external IDE launch.
@@ -25,7 +25,7 @@ Zero-dependency, local-first Web workbench and CLI for browsing and full-text se
 
 ## Quick Start (Standalone Core)
 
-Requirements: **Node.js `>=22.16.0`** with built-in SQLite FTS5 (no `npm install` needed; automatically falls back to direct file scan if FTS5 is unavailable; install `zstd` CLI only if reading DSH `.v4.jsonl.zstd` archives).
+Requirements: **Node.js `>=22.16.0`** with built-in SQLite FTS5 (no `npm install` needed; if local SQLite FTS5 is unavailable, the 6 file-backed sources — `markdown`, `claude`, `codex`, `gemini`, `aider`, and `opencode` — automatically fall back to direct file scan; install `zstd` CLI only if reading DSH `.v4.jsonl.zstd` archives).
 
 ```bash
 git clone https://github.com/offzen/agent-archive-viewer.git
@@ -39,8 +39,9 @@ node bin/archive-viewer.mjs
 node bin/archive-viewer.mjs init --out ./archive-viewer.local.json
 node bin/archive-viewer.mjs --config ./archive-viewer.local.json
 
-# Run diagnostics / CLI full-text search (supports --json) & redacted export
-node bin/archive-viewer.mjs doctor --config ./archive-viewer.local.json
+# Run diagnostics (--strict exits 1 on unhealthy checks), index maintenance & CLI full-text search
+node bin/archive-viewer.mjs doctor --config ./archive-viewer.local.json --strict
+node bin/archive-viewer.mjs index status --config ./archive-viewer.local.json --json
 node bin/archive-viewer.mjs search "hybrid search" --config ./archive-viewer.local.json --json
 ```
 

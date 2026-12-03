@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 /**
  * Unified CLI for Agent Archive Viewer.
- * Subcommands: serve (default), init, search, export, doctor, mcp (scan | link | probe).
+ * Subcommands: serve (default), init, search, export, doctor, index (status | rebuild | vacuum | drop), mcp (scan | link | probe).
  */
 
 import fs from 'node:fs';
@@ -14,9 +14,9 @@ import {
   expandHome,
   resolveConfig,
 } from '../lib/config.mjs';
+import { parseDateBound } from '../lib/core/date-filter.mjs';
 import { renderSessionMarkdown } from '../lib/core/export.mjs';
 import { resolveCanonicalPath } from '../lib/core/fs-browser.mjs';
-import { createLocalSearchIndex, probeSqliteFts5 } from '../lib/core/local-index.mjs';
 import { compileUserRegex } from '../lib/core/query-utils.mjs';
 import { redactText } from '../lib/core/redact.mjs';
 import { formatUrlHost } from '../lib/core/security.mjs';
@@ -25,8 +25,6 @@ import {
   normalizeMcpLaunchTarget,
   probeMcpConnection,
 } from '../lib/mcp/onboarding.mjs';
-import { createSourceRegistry } from '../lib/sources/index.mjs';
-import { createArchiveViewerServer } from '../lib/server.mjs';
 
 const PKG = JSON.parse(fs.readFileSync(new URL('../package.json', import.meta.url), 'utf8'));
 
@@ -35,6 +33,28 @@ class CliUsageError extends Error {
     super(message);
     this.exitCode = 2;
   }
+}
+
+async function ensureNodeSqliteAndLoadCore(wantJson = false) {
+  try {
+    await import('node:sqlite');
+  } catch {
+    const msg =
+      `Built-in module "node:sqlite" is unavailable in Node.js ${process.version}. ` +
+      'Please upgrade to Node.js >=22.16.0 (Node 22 LTS or 24 LTS) to run agent-archive-viewer.';
+    if (wantJson) {
+      console.log(JSON.stringify({ ok: false, error: msg }, null, 2));
+    } else {
+      console.error(`[agent-archive-viewer] ${msg}`);
+    }
+    process.exit(1);
+  }
+  const [localIndexMod, sourcesMod, serverMod] = await Promise.all([
+    import('../lib/core/local-index.mjs'),
+    import('../lib/sources/index.mjs'),
+    import('../lib/server.mjs'),
+  ]);
+  return { ...localIndexMod, ...sourcesMod, ...serverMod };
 }
 
 function writePrivateFile(filePath, content) {
@@ -69,8 +89,9 @@ Usage:
   archive-viewer [serve] [options]
   archive-viewer init [--out archive-viewer.local.json] [--with-mcp]
   archive-viewer search <query> [--source t3|dsh|markdown|claude|codex|gemini|aider|opencode] [--role user|assistant] [--regex] [--since YYYY-MM-DD] [--until YYYY-MM-DD] [--limit 20] [--json]
-  archive-viewer export <source> <session-id> [-o out.md]
-  archive-viewer doctor [--config path] [--probe-mcp]
+  archive-viewer export <source> <session-id> [-o out.md] [--no-frontmatter] [--no-timestamps]
+  archive-viewer doctor [--config path] [--probe-mcp] [--strict]
+  archive-viewer index <status|rebuild|vacuum|drop> [--config path] [--index-db path] [--json]
   archive-viewer mcp scan [--json]
   archive-viewer mcp link [dir-or-cmd] [--mirror-root dir] [--owners org1,org2] [--no-probe] [--config archive-viewer.local.json]
   archive-viewer mcp probe [--config path]
@@ -87,6 +108,8 @@ Options:
   --until <YYYY-MM-DD>     Filter CLI search by inclusive end date/ISO timestamp
   --limit <num>            Maximum CLI search results per source (default: 20)
   -o, --out <path>         Output file path for init / export / mcp link (written as 0600)
+  --no-frontmatter         Omit YAML frontmatter block in export output
+  --no-timestamps          Omit session/message timestamps in export output
   --t3-db <path>           Path to T3 Code statev2.sqlite
   --dsh-root <path>        Path to DSH root (state/.dsh + cold-vault)
   --dsh-recall <path>      Optional path to dsh-recall script
@@ -97,7 +120,7 @@ Options:
   --aider-dir <path>       Add a directory scanned for .aider.chat.history.md (repeatable)
   --opencode-dir <path>    Path to OpenCode session storage dir
   --root <path>            Allow an extra read-only workspace root (repeatable)
-  --index-db <path>        Path to local SQLite FTS5 cache DB
+  --index-db <path>        Path to local SQLite FTS5 cache DB (also used by index subcommands; reindex aliases rebuild)
   --no-local-index         Disable local derived SQLite FTS5 index
   --mcp-cmd <cmd>          Optional read-only stdio MCP server command
   --mcp-arg <arg>          Append argument for --mcp-cmd (repeatable)
@@ -106,10 +129,11 @@ Options:
   --mcp-profile <name>     auto | generic-search | gitea-search-v2 | gitea-search-v2.1 | <custom>
   --mirror-root <dir>      Set GITEA_MIRROR_ROOT during mcp link
   --owners <list>          Set GITEA_OWNERS comma-separated allowlist during mcp link
-  --probe-mcp              Run live MCP handshake probe during doctor
+  --probe-mcp              Run live MCP handshake probe during doctor (exits 1 if probe fails)
+  --strict                 Exit 1 in doctor if SQLite FTS5, local index, or any source check is unhealthy
   --no-probe               Skip live MCP handshake check during mcp link
   --with-mcp               Import first detected host MCP candidate during init
-  --json                   Emit machine-readable JSON output (search, mcp scan)
+  --json                   Emit machine-readable JSON output (search, index, mcp scan)
   --auth-token <token>     Enable Bearer/Cookie auth (required for non-loopback bind)
   --allow-insecure-lan     Explicitly allow non-loopback bind without auth token
   --no-auto-discover       Disable automatic home-directory source discovery
@@ -218,12 +242,15 @@ export function parseCli(rawArgv) {
     else if (a === '--mirror-root') cli.mirrorRoot = requireVal(a);
     else if (a === '--owners') cli.owners = requireVal(a);
     else if (a === '--probe-mcp') cli.probeMcp = true;
+    else if (a === '--strict') cli.strict = true;
     else if (a === '--no-probe') cli.noProbe = true;
     else if (a === '--with-mcp') cli.withMcp = true;
     else if (a === '--json') cli.json = true;
     else if (a === '--auth-token') cli.authToken = requireVal(a);
     else if (a === '--allow-insecure-lan') cli.allowInsecureLan = true;
     else if (a === '--no-auto-discover') cli.noAutoDiscover = true;
+    else if (a === '--no-frontmatter') cli.noFrontmatter = true;
+    else if (a === '--no-timestamps') cli.noTimestamps = true;
     else if (a === '--out' || a === '-o') cli.out = requireVal(a);
     else if (a === '--limit') {
       const raw = requireVal(a);
@@ -232,8 +259,19 @@ export function parseCli(rawArgv) {
         throw new CliUsageError(`Invalid --limit "${raw}" (expected positive integer)`);
       }
       cli.limit = n;
-    } else if (a === '--since') cli.since = requireVal(a);
-    else if (a === '--until') cli.until = requireVal(a);
+    } else if (a === '--since') {
+      const raw = requireVal(a).trim();
+      if (parseDateBound(raw, false) === null) {
+        throw new CliUsageError('Invalid --since date parameter (expected YYYY-MM-DD or ISO-8601 timestamp)');
+      }
+      cli.since = raw;
+    } else if (a === '--until') {
+      const raw = requireVal(a).trim();
+      if (parseDateBound(raw, true) === null) {
+        throw new CliUsageError('Invalid --until date parameter (expected YYYY-MM-DD or ISO-8601 timestamp)');
+      }
+      cli.until = raw;
+    }
     else if (a.startsWith('-')) {
       throw new CliUsageError(`Unknown option: ${a} (pass --help for supported flags)`);
     } else {
@@ -241,6 +279,181 @@ export function parseCli(rawArgv) {
     }
   }
   return cli;
+}
+
+function handleIndexCommand(cli, core) {
+  const rawAction = String(cli.positional[0] || '').trim().toLowerCase();
+  if (!rawAction || cli.positional.length > 1 || !['status', 'rebuild', 'reindex', 'vacuum', 'drop'].includes(rawAction)) {
+    throw new CliUsageError(
+      'Usage: archive-viewer index <status|rebuild|vacuum|drop> [--config path] [--index-db path] [--json]',
+    );
+  }
+  const action = rawAction === 'reindex' ? 'rebuild' : rawAction;
+  const config = resolveConfig({ cli });
+
+  if (action === 'status') {
+    const statusPayload = core.inspectDerivedIndexStatus(config.indexDbPath, { config });
+    if (cli.json) {
+      console.log(JSON.stringify(statusPayload, null, 2));
+    } else {
+      console.log(`[index status] dbPath=${statusPayload.dbPath || '(disabled)'}`);
+      console.log(
+        `  exists=${statusPayload.exists} dbBytes=${statusPayload.dbBytes} walBytes=${statusPayload.walBytes} ` +
+          `indexedDocs=${statusPayload.indexedDocs} fts5Supported=${statusPayload.fts5Supported}`,
+      );
+      console.log(`  lastSyncAt=${statusPayload.lastSyncAt || 'never'} degradedReason=${statusPayload.degradedReason || 'none'}`);
+    }
+    return;
+  }
+
+  if (!config.indexDbPath) {
+    throw new Error('Derived SQLite index path is unset or disabled. Pass --index-db <path> or configure indexDbPath.');
+  }
+
+  const isDestructiveReset = action === 'drop' || action === 'rebuild';
+  const absDb = core.validateDerivedIndexDbPath(config.indexDbPath, {
+    config,
+    checkForeignSchema: true,
+    allowCorruptWithProof: isDestructiveReset,
+    requireOwnershipIfExists: true,
+  });
+
+  const statFileBytes = fp => {
+    try {
+      const st = fs.lstatSync(fp);
+      return st.isFile() ? st.size : 0;
+    } catch {
+      return 0;
+    }
+  };
+
+  if (action === 'drop') {
+    const { removedFiles } = core.removeDerivedIndexFiles(absDb, { config, removeMarker: true });
+    const out = {
+      ok: true,
+      action: 'drop',
+      dbPath: absDb,
+      removed: removedFiles.length > 0,
+      removedFiles,
+    };
+    if (cli.json) {
+      console.log(JSON.stringify(out, null, 2));
+    } else {
+      console.log(`[index drop] ${removedFiles.length ? `Removed ${removedFiles.join(', ')}` : 'Already absent (no-op)'}`);
+    }
+    return;
+  }
+
+  if (action === 'vacuum') {
+    const beforeBytes = statFileBytes(absDb);
+    const localIndex = core.createLocalSearchIndex({ dbPath: absDb, config });
+    let afterStats;
+    let vac;
+    try {
+      vac = localIndex.vacuum();
+      if (!vac.ok) {
+        throw new Error(vac.error || 'VACUUM failed');
+      }
+      afterStats = localIndex.stats();
+      if (!afterStats?.available || afterStats?.degradedReason) {
+        throw new Error(afterStats?.degradedReason || 'Derived SQLite index unavailable after VACUUM');
+      }
+    } finally {
+      localIndex.close();
+    }
+    const dbBytes = statFileBytes(absDb);
+    const walBytes = statFileBytes(`${absDb}-wal`);
+    const checkpointBusy = Boolean(vac?.checkpointBusy);
+    const walTruncated = Boolean(vac?.walTruncated && walBytes === 0);
+    const out = {
+      ok: true,
+      action: 'vacuum',
+      dbPath: absDb,
+      beforeBytes,
+      dbBytes,
+      walBytes,
+      checkpointBusy,
+      walTruncated,
+      indexedDocs: afterStats?.indexedDocs || 0,
+    };
+    if (cli.json) {
+      console.log(JSON.stringify(out, null, 2));
+    } else {
+      const busyNote = checkpointBusy ? ', checkpointBusy=true' : '';
+      console.log(`[index vacuum] ${absDb} (${beforeBytes} -> ${dbBytes} bytes, walBytes=${walBytes}${busyNote}, indexedDocs=${out.indexedDocs})`);
+    }
+    return;
+  }
+
+  if (action === 'rebuild') {
+    core.removeDerivedIndexFiles(absDb, { config, removeMarker: false });
+    const localIndex = core.createLocalSearchIndex({ dbPath: absDb, config });
+    const syncedSources = {};
+    let finalStats = null;
+    let cpResult = null;
+    try {
+      const initStats = localIndex.stats();
+      if (!localIndex.isAvailable() || initStats.degradedReason) {
+        throw new Error(initStats.degradedReason || 'Derived SQLite index unavailable');
+      }
+      const registry = core.createSourceRegistry(config, { localIndex });
+      for (const adapter of registry.list()) {
+        if (typeof adapter.syncIndex === 'function') {
+          const sr = adapter.syncIndex();
+          if (!sr || sr.available === false) {
+            throw new Error(
+              sr?.reason ||
+                localIndex.stats()?.degradedReason ||
+                `Index sync failed for source "${adapter.id}"`,
+            );
+          }
+          syncedSources[adapter.id] = {
+            synced: sr.synced || 0,
+            deleted: sr.deleted || 0,
+            skipped: sr.skipped || 0,
+            total: sr.total || 0,
+          };
+        }
+      }
+      cpResult = localIndex.checkpoint('TRUNCATE');
+      if (cpResult.error) {
+        throw new Error(`WAL checkpoint failed: ${cpResult.error}`);
+      }
+      finalStats = localIndex.stats();
+      if (!finalStats?.available || finalStats?.degradedReason) {
+        throw new Error(finalStats?.degradedReason || 'Derived SQLite index unavailable after rebuild');
+      }
+    } finally {
+      localIndex.close();
+    }
+    const dbBytes = statFileBytes(absDb);
+    const walBytes = statFileBytes(`${absDb}-wal`);
+    const checkpointBusy = Boolean(cpResult?.busy);
+    const walTruncated = Boolean(cpResult?.walTruncated && walBytes === 0);
+    const out = {
+      ok: true,
+      action: rawAction,
+      dbPath: absDb,
+      dbBytes,
+      walBytes,
+      checkpointBusy,
+      walTruncated,
+      ...(cpResult?.warning ? { warning: cpResult.warning } : {}),
+      indexedDocs: finalStats?.indexedDocs || 0,
+      fts5Supported: Boolean(finalStats?.fts5Supported),
+      lastSyncAt: finalStats?.lastSyncAt || null,
+      degradedReason: finalStats?.degradedReason || null,
+      sources: syncedSources,
+    };
+    if (cli.json) {
+      console.log(JSON.stringify(out, null, 2));
+    } else {
+      const busyNote = checkpointBusy ? ', checkpointBusy=true (WAL truncation deferred by active reader)' : '';
+      console.log(
+        `[index ${rawAction}] Rebuilt ${absDb} (indexedDocs=${out.indexedDocs}, dbBytes=${dbBytes}, walBytes=${walBytes}${busyNote})`,
+      );
+    }
+  }
 }
 
 async function handleMcpCommand(cli) {
@@ -363,12 +576,19 @@ async function main() {
   if (cli.help) { printHelp(); return; }
   if (cli.version) { console.log(PKG.version); return; }
 
-  const sub = ['serve', 'init', 'search', 'export', 'doctor', 'mcp'].includes(cli.positional[0])
+  const core = await ensureNodeSqliteAndLoadCore(Boolean(cli.json));
+
+  const sub = ['serve', 'init', 'search', 'export', 'doctor', 'mcp', 'index'].includes(cli.positional[0])
     ? cli.positional.shift()
     : 'serve';
 
   if (sub === 'mcp') {
     await handleMcpCommand(cli);
+    return;
+  }
+
+  if (sub === 'index') {
+    handleIndexCommand(cli, core);
     return;
   }
 
@@ -399,10 +619,10 @@ async function main() {
   const config = resolveConfig({ cli });
 
   if (sub === 'doctor') {
-    const fts5Probe = probeSqliteFts5();
-    const localIndex = config.indexDbPath ? createLocalSearchIndex({ dbPath: config.indexDbPath }) : null;
+    const fts5Probe = core.probeSqliteFts5();
+    const localIndex = config.indexDbPath ? core.createLocalSearchIndex({ dbPath: config.indexDbPath, config }) : null;
     const indexStats = localIndex ? localIndex.stats() : null;
-    const registry = createSourceRegistry(config, { localIndex });
+    const registry = core.createSourceRegistry(config, { localIndex });
     let zstdVer = 'unavailable';
     try { zstdVer = execFileSync('zstd', ['--version'], { encoding: 'utf8' }).trim(); } catch {}
     const mcpConfigured = Boolean(config.mcp.command || config.mcp.url);
@@ -429,6 +649,25 @@ async function main() {
     };
     if (cli.probeMcp) {
       report.mcpProbe = await probeMcpConnection(config.mcp);
+      if (!report.mcpProbe?.ok) {
+        process.exitCode = 1;
+      }
+    }
+    if (cli.strict) {
+      const dshNeedsZstd = Boolean(
+        config.sources?.dsh?.root && report.sources.some(s => s.id === 'dsh' && s.available),
+      );
+      const strictFailed =
+        !fts5Probe.ok ||
+        !fts5Probe.fts5 ||
+        (report.localIndex.enabled && !report.localIndex.available) ||
+        report.sources.length === 0 ||
+        report.sources.some(s => !s.ok || !s.available) ||
+        (dshNeedsZstd && zstdVer === 'unavailable') ||
+        Boolean(report.mcpProbe && !report.mcpProbe.ok);
+      if (strictFailed) {
+        process.exitCode = 1;
+      }
     }
     if (localIndex) localIndex.close();
     console.log(JSON.stringify(report, null, 2));
@@ -447,9 +686,9 @@ async function main() {
         throw new CliUsageError(rxErr instanceof Error ? rxErr.message : String(rxErr));
       }
     }
-    const localIndex = config.indexDbPath ? createLocalSearchIndex({ dbPath: config.indexDbPath }) : null;
+    const localIndex = config.indexDbPath ? core.createLocalSearchIndex({ dbPath: config.indexDbPath, config }) : null;
     try {
-      const registry = createSourceRegistry(config, { localIndex });
+      const registry = core.createSourceRegistry(config, { localIndex });
       const adapters = registry.list();
       const results = [];
       const errors = [];
@@ -606,12 +845,16 @@ async function main() {
         `Unknown source ID in export (1 unrecognized). Valid sources: ${KNOWN_SOURCE_IDS.join(', ')}`,
       );
     }
-    const registry = createSourceRegistry(config);
+    const registry = core.createSourceRegistry(config);
     const adapter = registry.get(sourceId);
     if (!adapter) { console.error(`Source not available: ${sourceId}`); process.exit(1); }
     const detail = await adapter.getSessionDetail(sid);
     if (!detail) { console.error(`Session not found: ${sid}`); process.exit(1); }
-    const md = renderSessionMarkdown(detail, { redact: true });
+    const md = renderSessionMarkdown(detail, {
+      redact: true,
+      includeFrontmatter: !cli.noFrontmatter,
+      includeTimestamps: !cli.noTimestamps,
+    });
     if (cli.out) {
       const target = writePrivateFile(cli.out, md);
       console.log(`Exported to ${target}`);
@@ -622,31 +865,36 @@ async function main() {
   }
 
   if (cli.positional.length > 0) {
-    throw new CliUsageError(`Unknown subcommand "${cli.positional[0]}". Expected: serve | init | search | export | doctor | mcp`);
+    throw new CliUsageError(`Unknown subcommand "${cli.positional[0]}". Expected: serve | init | search | export | doctor | index | mcp`);
   }
 
-  const { server, host, port, registry, localIndex } = createArchiveViewerServer({
+  const { server, host, port, registry, localIndex } = core.createArchiveViewerServer({
     _resolvedConfig: config,
     _configInputs: { cli, env: process.env },
   });
   server.listen(port, host, () => {
     const boundPort = server.address()?.port ?? port;
     const active = registry.list().map(s => s.id).join(', ') || 'none';
-    console.log(`[agent-archive-viewer] listening on http://${formatUrlHost(host)}:${boundPort} (sources: ${active})`);
-    const fts5Probe = probeSqliteFts5();
+    const fts5Probe = core.probeSqliteFts5();
+    const st = localIndex && typeof localIndex.stats === 'function' ? localIndex.stats() : null;
+    const fts5State = !localIndex
+      ? 'disabled'
+      : (!fts5Probe.ok || (st && !st.available))
+        ? 'degraded'
+        : 'on';
+    console.log(
+      `[agent-archive-viewer] listening on http://${formatUrlHost(host)}:${boundPort} (sources: ${active}) (fts5: ${fts5State})`,
+    );
     if (!fts5Probe.ok) {
       console.warn(
         `[agent-archive-viewer] WARN: SQLite FTS5 unavailable (${fts5Probe.error}). ` +
-          'File-backed sources automatically fall back to direct file scan (slower on large archives); upgrade to Node.js >=22.16.0 with FTS5 for full-text indexing.',
+          'The 6 file-backed sources automatically fall back to direct file scan (slower on large archives); upgrade to Node.js >=22.16.0 with FTS5 for full-text indexing.',
       );
-    } else if (localIndex && typeof localIndex.stats === 'function') {
-      const st = localIndex.stats();
-      if (!st.available && st.degradedReason) {
-        console.warn(
-          `[agent-archive-viewer] WARN: Local SQLite index degraded (${st.degradedReason}). ` +
-            'File-backed sources will fall back to direct file scan.',
-        );
-      }
+    } else if (st && !st.available && st.degradedReason) {
+      console.warn(
+        `[agent-archive-viewer] WARN: Local SQLite index degraded (${st.degradedReason}). ` +
+          'The 6 file-backed sources will fall back to direct file scan.',
+      );
     }
   });
 }

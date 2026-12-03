@@ -867,6 +867,7 @@
   const BARE_PATH_RE = /(?:^|[\s(`"'\[：:（(「『【、，。;])((?:file:\/\/)?\/(?:root|opt|data|etc|srv|home|Users|Volumes|private|var\/www|usr\/local\/bin)\/[A-Za-z0-9._/@+-]+(?::\d+(?::\d+)?)?(?:#L\d+(?:-L?\d+)?)?)/g;
 
   function linkifyTextNodes(rootEl) {
+    if (typeof document?.createTreeWalker !== 'function' || typeof NodeFilter === 'undefined') return;
     const walker = document.createTreeWalker(rootEl, NodeFilter.SHOW_TEXT);
     const nodes = [];
     let n;
@@ -908,6 +909,7 @@
   }
 
   function applySearchHighlight(rootEl, q, isRegex) {
+    if (typeof document?.createTreeWalker !== 'function' || typeof NodeFilter === 'undefined') return;
     let rx;
     try {
       if (isRegex && !isSafeClientRegex(q)) return;
@@ -1052,6 +1054,7 @@
     clearFindMarks(rootEl);
     const q = String(query || '').trim();
     if (!q || !rootEl) return [];
+    if (typeof document?.createTreeWalker !== 'function' || typeof NodeFilter === 'undefined') return [];
     const rx = new RegExp(q.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'), 'gi');
     const walker = document.createTreeWalker(rootEl, NodeFilter.SHOW_TEXT);
     const nodes = [];
@@ -1548,12 +1551,12 @@
           <input id="vkFsFilter" type="text" autocomplete="off" spellcheck="false" aria-label="${esc(vt('vkFilterFilesPlaceholder'))}" placeholder="${esc(vt('vkFilterFilesPlaceholder'))}" />
         </div>
       </div>
-      <div class="vk-tree" id="vkTreeBox" role="tree"><div style="padding:24px;text-align:center;color:var(--muted)">${esc(vt('vkLoadingWs'))}</div></div>
+      <div class="vk-tree" id="vkFsTree" role="tree"><div style="padding:24px;text-align:center;color:var(--muted)">${esc(vt('vkLoadingWs'))}</div></div>
     `;
 
     const rootSel = container.querySelector('#vkRootSel');
     const filterInp = container.querySelector('#vkFsFilter');
-    const treeBox = container.querySelector('#vkTreeBox');
+    const treeBox = container.querySelector('#vkFsTree');
 
     function syncStaticLabels() {
       rootSel.title = vt('vkSelectRootTitle');
@@ -1616,19 +1619,23 @@
       return j.entries || [];
     }
 
-    async function renderEntries(parentEl, dirPath, filter, seqGuard = null) {
+    async function renderEntries(parentEl, dirPath, filter, seqGuard = null, isStale = null) {
+      const staleNow = () =>
+        (seqGuard !== null && seqGuard !== treeReqSeq) || (typeof isStale === 'function' && isStale());
       parentEl.innerHTML = `<div style="padding:6px 12px;color:var(--muted);font-size:12px">${esc(vt('loading'))}</div>`;
       try {
         const entries = await fetchDir(dirPath, filter);
-        if (seqGuard !== null && seqGuard !== treeReqSeq) return;
+        if (staleNow()) return false;
         if (!entries.length) {
           parentEl.innerHTML = `<div style="padding:10px 12px;color:var(--muted);font-size:12px">${esc(vt('vkEmptyDir'))}</div>`;
-          return;
+          return true;
         }
         parentEl.innerHTML = '';
         for (const ent of entries) {
           const row = document.createElement('div');
-          row.className = 'vk-node' + (ent.path === activeFilePath ? ' active' : '') + (ent.sensitive ? ' sensitive' : '');
+          row.classList.add('vk-node');
+          if (ent.path === activeFilePath) row.classList.add('active');
+          if (ent.sensitive) row.classList.add('sensitive');
           row.setAttribute('role', 'treeitem');
           row.setAttribute('tabindex', '0');
           row.dataset.path = ent.path;
@@ -1642,14 +1649,34 @@
           parentEl.appendChild(row);
 
           if (ent.isDir && !filter) {
+            let nodeLoadSeq = 0;
             const childBox = document.createElement('div');
-            childBox.className = 'vk-children';
+            childBox.classList.add('vk-children');
             childBox.setAttribute('role', 'group');
             childBox.style.display = expanded.has(ent.path) ? 'block' : 'none';
             parentEl.appendChild(childBox);
-            if (expanded.has(ent.path)) renderEntries(childBox, ent.path, '', seqGuard);
+            if (expanded.has(ent.path)) {
+              const initNodeSeq = ++nodeLoadSeq;
+              renderEntries(
+                childBox,
+                ent.path,
+                '',
+                seqGuard,
+                () => initNodeSeq !== nodeLoadSeq || !expanded.has(ent.path),
+              ).then(ok => {
+                if (
+                  ok &&
+                  initNodeSeq === nodeLoadSeq &&
+                  expanded.has(ent.path) &&
+                  (seqGuard === null || seqGuard === treeReqSeq)
+                ) {
+                  childBox.dataset.loaded = '1';
+                }
+              });
+            }
             const toggleDir = async () => {
               if (expanded.has(ent.path)) {
+                nodeLoadSeq++;
                 expanded.delete(ent.path);
                 childBox.style.display = 'none';
                 row.querySelector('.vk-node-ico').textContent = '📁';
@@ -1658,8 +1685,23 @@
                 childBox.style.display = 'block';
                 row.querySelector('.vk-node-ico').textContent = '📂';
                 if (!childBox.dataset.loaded) {
-                  await renderEntries(childBox, ent.path, '');
-                  childBox.dataset.loaded = '1';
+                  const guardSeq = treeReqSeq;
+                  const myNodeSeq = ++nodeLoadSeq;
+                  const ok = await renderEntries(
+                    childBox,
+                    ent.path,
+                    '',
+                    guardSeq,
+                    () => myNodeSeq !== nodeLoadSeq || !expanded.has(ent.path),
+                  );
+                  if (myNodeSeq !== nodeLoadSeq || guardSeq !== treeReqSeq || !expanded.has(ent.path)) {
+                    return;
+                  }
+                  if (ok) {
+                    childBox.dataset.loaded = '1';
+                  } else {
+                    delete childBox.dataset.loaded;
+                  }
                 }
               }
             };
@@ -1676,9 +1718,12 @@
             bindActivateKey(row, pickFile);
           }
         }
+        return true;
       } catch (e) {
-        if (e?.isAuth) return;
+        if (staleNow()) return false;
+        if (e?.isAuth) return false;
         parentEl.innerHTML = `<div style="padding:10px 12px;color:#ef4444;font-size:12px">${esc(e.message)}</div>`;
+        return false;
       }
     }
 

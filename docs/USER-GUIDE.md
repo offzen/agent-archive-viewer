@@ -1,6 +1,6 @@
 # Agent Archive Viewer 用户操作手册（零门槛快速上手与界面导览）
 
-> 适用版本：`v0.3.1` · 运行环境：Node.js `>=22.16.0`（零外部 npm 依赖，100% 离线前端）
+> 适用版本：`v0.3.2` · 运行环境：Node.js `>=22.16.0`（零外部 npm 依赖，100% 离线前端）
 > 完整 CLI 参数、环境变量、JSON 配置键与 HTTP API 字典请查阅 **[配置与技术参考手册（MANUAL.md）](MANUAL.md)**。
 
 ---
@@ -78,7 +78,7 @@ ssh -N -L 3080:127.0.0.1:3080 my-dev-box
 # 原生监听非回环地址
 ARCHIVE_VIEWER_TOKEN="请替换为高强度随机口令" node bin/archive-viewer.mjs --host 0.0.0.0 --port 3080
 
-# 或使用 Docker 容器（镜像默认非特权 USER node 运行）
+# 或使用 Docker 容器（镜像默认非特权 USER node 运行并内置 /healthz HEALTHCHECK；宿主机常驻参见 examples/archive-viewer.service）
 docker build -t agent-archive-viewer .
 docker run --rm -p 127.0.0.1:3080:3080 \
   -e ARCHIVE_VIEWER_TOKEN="请替换为高强度随机口令" \
@@ -121,10 +121,13 @@ flowchart TB
    - 点击具体数据源胶囊（如 `T3 Code`、`Claude Code`），左侧边栏上方会出现**项目 / 目录分组胶囊**（DSH 源按 `Hot` 活跃层与 `Cold` 冷归档层分组），方便聚焦单一项目。
 2. **组合过滤条件**：
    - **角色过滤**：在支持角色索引的数据源中，可限定只搜 `仅用户提问` 或 `仅助手回复`（快速找回自己提过的 Prompt 或助手给出的最终方案）。
-   - **时间范围**：支持 `今天`、`近 7 天`、`近 30 天` 及 `自定义起止日期`（闭区间下推至底层索引过滤）。
+   - **时间范围与浏览器本地时区显示**：Web 界面中的会话卡片、提问大纲、阅读器头部起止时间、消息气泡时间、结案提示与诊断同步时间均自动按**当前浏览器本地时间**（`YYYY-MM-DD HH:mm[:ss]`）展示，鼠标悬停可同时查看带 `UTC±HH:MM` 偏移的完整本地时间与原始 `UTC` 时间；顶栏时间筛选支持 `今天`、`近 7 天`、`近 30 天` 及 `自定义起止日期`（自动按浏览器本地自然日 `00:00:00.000 ~ 23:59:59.999` 转为 ISO 时刻闭区间下推至底层索引过滤，即便服务端运行在 UTC 容器内也能与浏览器自然日严格对齐；T3 会话列表与检索标题回退分支按真实末条对话时间 `lastMessageAt` 排序与日期过滤，正文检索命中则按匹配消息时间过滤并按相关度/消息时间排序，避免批量结案刷新 `updated_at` 导致旧会话置顶或误匹配 `今天`）。
+   - **已结案标记与过滤（`SETTLED` / `隐藏已结案`）**：对于声明 `settledFilter` 能力的数据源（如 `T3 Code`）及包含该源的 `🌐 全部` 视图，顶栏会显示 **`隐藏已结案`**（`Hide settled`，状态保存在 `localStorage['aav_hide_settled_v1']`）开关，支持服务端同步过滤已结案会话与纯结案项目胶囊；会话卡片与主阅读区标题旁会渲染 **`SETTLED`** 徽章（`⭐ 收藏` 视图不会静默隐藏已收藏的结案会话）。
    - **安全正则（`Regex`）**：勾选后支持正则表达式匹配（内置嵌套量词防护，避免慢查询卡死）。
-   - **扫描上限提示**：若超大会话目录在无索引模式下触发单次扫描上限，列表顶部会显示黄色截断提示条，不会静默漏报。
-   - **索引与数据源诊断弹窗（`📊 索引与数据源状态`）**：点击顶栏标题右侧的状态徽章即可打开实时诊断面板，查看本地 SQLite FTS5 索引状态（正常 / 降级直接扫描 / 已禁用）、已索引文档数、最后同步时间、降级原因、各数据源跳过/畸形文件计数及已脱敏告警；若检索返回 0 命中，列表区还会自动给出上下文排障提示（当前筛选条件、索引降级状态、跳过畸形文件计数与一键打开诊断面板按钮）。
+   - **增量分页与跨源切入**：单源列表或搜索结果超过单页上限（`hasMore: true`）时，列表底部会提供 **「加载更多（Load more）」** 按钮按页追加历史会话；在 **`🌐 全部`** 跨源视图下，若某个数据源命中数达到单源展示上限，分组标题栏右侧会显示 **`查看该源更多 →`** 一键切入该源完整分页列表。
+   - **扫描上限提示**：若超大会话目录在无索引模式下触发单次目录扫描上限，系统会优先按最新修改时间保留最近会话，并在列表顶部显示截断提示条（已知旧会话 ID 的直达链接与导出仍可正常打开）；当 T3 搜索结果超出单次扫描行数上限（精确等于上限时不误报截断）且翻至已扫描末页时，列表底部会渲染 `.aav-scan-cap-note` 尾注（即使已配置 MCP 亦始终提示可能存在未扫描命中），提醒缩小时间、分组或关键词范围。
+   - **索引与数据源诊断弹窗（`📊 索引与数据源状态`）**：点击顶栏标题右侧的状态徽章（已配置 MCP 时实时区分 `MCP 在线` / `MCP 待命` / `MCP 断连`）即可打开实时诊断面板，查看本地 SQLite FTS5 索引状态（正常 / 降级直接扫描 / 已禁用）、已索引文档数、最后同步时间、降级原因、各数据源跳过/畸形文件计数、**MCP 增强检索插件**（连接状态、配置档与传输、已发现工具数与最近连接错误）及已脱敏告警（自动去重）；若检索返回 0 命中，列表区还会自动给出上下文排障提示（当前筛选条件、索引降级状态、跳过畸形文件计数与一键打开诊断面板按钮）。
+    - **实时任务监控面板（`⚡ 正在执行`）**：当本地存在正在执行、排队或等待审批确认的 T3 会话（含子任务 Subagent）时，左侧边栏顶部会显示置顶折叠面板（首次默认展开，手动折叠后在当前标签页 `sessionStorage` 内记忆折叠态，顶栏与侧栏切换徽章仍保留实时计数），显示实时耗时秒表、状态指示点与最近执行步骤；点击任务卡片即可进入会话并查看实时执行横幅（`#activeRunBanner`）与流式回复草稿预览（任务完结后自动回刷列表与详情）。
 3. **本地星标收藏（`⭐ 收藏`）**：
    - 阅读重要排障会话时点击右上角 **`☆ 收藏`**（变为 `★ 已收藏`），即可在顶栏 `⭐ 收藏` 视图中随时秒开（保存在当前浏览器本地存储，零服务端写入）。
 
@@ -133,7 +136,7 @@ flowchart TB
 打开任意一条会话后，主阅读区顶部提供一组高频辅助工具：
 - **`📑 大纲`（Prompt Outline）**：自动抽取出整场长对话中的每一轮用户提问（在帮助文档模式下则提取 `H2/H3` 章节目录），点击任意条目平滑滚动定位。
 - **`🔍 查找`（`Ctrl / Cmd + Shift + F`）**：在当前超长会话正文内高亮匹配词，按 `Enter` / `Shift + Enter` 上下跳转命中位置。
-- **`导出 Markdown`**：将当前会话一键下载为结构干净、带有 YAML 元信息头且**已完成密钥脱敏**的 `.md` 文件，可直接归档进团队知识库（导出的 `.md` 放回 `markdown` 数据源目录后仍可完美二次解析为对话气泡）。
+- **`导出 Markdown`（及 `▾` 导出选项）**：将当前会话一键下载为结构干净、带有 YAML 元信息头且**已完成密钥脱敏**的 `.md` 文件，可直接归档进团队知识库（导出文件不做浏览器时区换算——仅将消息时间戳中的 `T` 分隔符转为空格、`Z` 转为 ` UTC`，保持数值与显式偏移或纯日期不变以便跨时区 Git 归档对比，放回 `markdown` 数据源目录后仍可完美二次解析为对话气泡并在 Web 阅读器中自动转换为浏览器本地时间）；点击旁侧 `▾` 可按需开关 `YAML 元信息头`（`YAML Frontmatter`）与 `消息时间戳`（`Timestamps`）。
 - **`⚡ 唤醒冷会话`（DSH 专属）**：配置了 `--dsh-recall bin/dsh-recall.mjs` 时，浏览冷归档会话可直接点击唤醒回活跃目录（可选勾选联动重启服务）。
 - **阅读版式调节**：顶栏右侧提供 **`A-` / `A+`** 字号缩放、**`↔`** 居中舒适阅读宽（`960px`）与全宽切换、**`☀️ / 🌙`** 深浅色主题切换及 **`EN / 中文`** 实时双语切换。
 
@@ -173,15 +176,20 @@ flowchart TB
 除启动 Web 界面外，`archive-viewer` 还提供全套终端自检、搜索与导出子命令：
 
 ```bash
-# 1) 环境与数据源健康体检（检查 Node 版本、SQLite FTS5 探活、zstd、本地索引降级原因与各源计数/跳过告警）
-node bin/archive-viewer.mjs doctor --config ./archive-viewer.local.json
+# 1) 环境与数据源健康体检（默认退出码 0；加 --strict 在索引或配置源异常时返回非零退出码供 CI/脚本断言）
+node bin/archive-viewer.mjs doctor --config ./archive-viewer.local.json --strict
 
-# 2) 不开浏览器，直接在终端跨全部本地源搜索对话（支持 --role user|assistant、时间、正则与 --json 结构化输出）
+# 2) 本地 SQLite FTS5 派生缓存索引查看、重建（含 WAL 空间回收）、压缩与清理
+node bin/archive-viewer.mjs index status --config ./archive-viewer.local.json
+node bin/archive-viewer.mjs index rebuild --config ./archive-viewer.local.json
+node bin/archive-viewer.mjs index vacuum --config ./archive-viewer.local.json
+
+# 3) 不开浏览器，直接在终端跨全部本地源搜索对话（支持 --role user|assistant、时间、正则与 --json 结构化输出）
 node bin/archive-viewer.mjs search "sqlite lock" --role assistant --since 2026-11-01 --limit 10
 node bin/archive-viewer.mjs search "sqlite lock" --config ./archive-viewer.local.json --json
 
-# 3) 在终端将指定会话脱敏导出为 Markdown 文件（输出文件权限自动设为 0600）
-node bin/archive-viewer.mjs export claude <session-id> -o ./exported-session.md
+# 4) 在终端将指定会话脱敏导出为 Markdown 文件（输出文件权限自动设为 0600；支持 --no-frontmatter / --no-timestamps）
+node bin/archive-viewer.mjs export claude <session-id> -o ./exported-session.md --no-frontmatter --no-timestamps
 ```
 
 ---
@@ -209,7 +217,7 @@ node bin/archive-viewer.mjs mcp link ~/gitea-search-mcp \
   --config ./archive-viewer.local.json
 ```
 
-当服务已通过 `--config ./archive-viewer.local.json` 启动时，配置完成后**无需重启进程**——回到浏览器点击顶栏 **`🔄`**（或 `🔌 扩展检索` 引导页底部的「立即检测并热加载」按钮），顶栏即刻解锁 **`🔎 MCP 检索`**、**`⚖️ 三路对比`** 与 **`🔬 MCP 调试台`**！
+当服务已通过 `--config ./archive-viewer.local.json` 启动时，配置完成后**无需重启进程**——回到浏览器点击顶栏 **`🔄`**（或 `🔌 扩展检索` 引导页底部的「立即检测并热加载」按钮），顶栏即刻解锁 **`🔎 MCP 检索`**、**`⚖️ 三路对比`** 与 **`🔬 MCP 调试台`**！若连接冷启动时处于 **`MCP 待命`**，前端会执行有界退避状态复查（`1.5s / 3s / 6s`，页面切至后台时自动暂停），并在任意实时 MCP 检索、文档读取、三路对比或调试调用完成后即时对齐状态徽章。
 
 > 💡 你也可以直接把 Claude Desktop / Cursor 的 `{ "mcpServers": { ... } }` 配置块原样粘贴进 `archive-viewer.local.json`（详见 `examples/mcp-claude-compat.json`），或通过 `--mcp-url` 连接只读 Streamable HTTP/SSE 检索服务。
 
@@ -232,9 +240,9 @@ node bin/archive-viewer.mjs mcp link ~/gitea-search-mcp \
 4. **修改了 `archive-viewer.local.json` 或新绑定了 MCP 插件后，需要去终端重启进程吗？**
    只要服务启动时显式指定了 `--config ./archive-viewer.local.json`（或环境变量 `ARCHIVE_VIEWER_CONFIG`），修改数据源、工作区白名单、鉴权口令或 MCP 配置后均无需重启——点击浏览器右上角的 **`🔄`（热重载）** 即可在线生效（仅更改监听地址 `host` 或端口 `port` 时需重启进程；若启动时未传 `--config`，请重启并加上 `--config`）。
 5. **DSH 会话列表能看到历史冷会话，但搜索时提示仅检索了元数据或打不开正文？**
-   请运行 `node bin/archive-viewer.mjs doctor` 检查宿主机是否已安装 `zstd` CLI（读取 `.v4.jsonl.zstd` 所需）。此外，单机模式默认查询热会话 FTS5 库（`session-query.sqlite`）与冷会话目录摘要，不会在单次请求中暴力解压上千个冷归档包；如需全量历史冷归档中文全文检索，请按第 5 节挂载 `gitea-search-mcp`。
-6. **搜索返回 0 命中，或遇到未编译 FTS5 的 Node / 只读缓存目录怎么办？**
-   服务启动时会自动探测 `node:sqlite` + FTS5 与本地缓存目录可写性；若不可用会打印明确告警并自动回退为直接文件扫描（不会静默漏搜）。你可以点击顶栏标题旁的状态徽章打开 **「📊 索引与数据源状态」** 弹窗，或运行 `node bin/archive-viewer.mjs doctor` 查看具体降级原因及因格式不匹配/畸形 JSONL 被跳过的文件计数。
+   请运行 `node bin/archive-viewer.mjs doctor` 检查宿主机是否已安装 `zstd` CLI（读取 `.v4.jsonl.zstd` 所需；未安装时打开会话返回 `HTTP 503` 安装提示，解压超过 `64 MiB` 返回 `HTTP 413`，损坏流返回隐去宿主路径的脱敏 `HTTP 500`）。此外，单机模式默认查询热会话 FTS5 库（`session-query.sqlite`）与冷会话目录摘要，不会在单次请求中暴力解压上千个冷归档包；如需全量历史冷归档中文全文检索，请按第 5 节挂载 `gitea-search-mcp`。
+6. **搜索返回 0 命中，或遇到未编译 FTS5 的 Node / 缓存库损坏 / 只读缓存目录，或 Codex 会话标题仍显示引导头怎么办？**
+   服务启动时会自动探测 `node:sqlite` + FTS5 与本地缓存目录可写性：若不可用，6 个文件类数据源（`markdown`、`claude`、`codex`、`gemini`、`aider`、`opencode`）会自动回退为直接文件扫描（不会静默漏搜）；Codex CLI 源会自动剥离 `# AGENTS.md instructions` / `<INSTRUCTIONS>` / `<environment_context>` 等注入引导头并通过 `extractor_version:codex` 自动刷新旧缓存标题；若派生缓存库（`search-index.sqlite`）因断电等原因出现 SQLite 损坏，系统会自动安全清理损坏缓存并重建干净索引。你也可以随时点击顶栏状态徽章打开 **「📊 索引与数据源状态」** 弹窗，或运行 `node bin/archive-viewer.mjs index status` / `index rebuild` 与 `doctor --strict` 排查。
 
 ---
 

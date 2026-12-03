@@ -56,6 +56,7 @@
         <input id="dateSince" type="date" class="vk-hidden date-inp" aria-label="Start date" />
         <input id="dateUntil" type="date" class="vk-hidden date-inp" aria-label="End date" />
         <label class="chk vk-hidden" id="regexWrap"><input id="regex" type="checkbox" /><span id="lblRegex">Regex</span></label>
+        <label class="chk vk-hidden" id="hideSettledWrap"><input id="hideSettled" type="checkbox" /><span id="lblHideSettled">Hide settled</span></label>
         <select id="mcpMode" class="vk-hidden" aria-label="MCP search mode">
           <option value="hybrid">Hybrid</option>
           <option value="semantic">Semantic</option>
@@ -90,6 +91,14 @@
       <button type="button" role="tab" aria-selected="true" class="side-tab active" data-side="sessions" id="tabSessions">💬 Sessions</button>
       <button type="button" role="tab" aria-selected="false" class="side-tab" data-side="files" id="tabFiles">📁 Files</button>
     </div>
+    <section class="active-tasks-panel vk-hidden" id="activeTasksPanel" aria-label="Active tasks">
+      <div class="active-tasks-head" id="activeTasksHead">
+        <span class="active-tasks-title" id="activeTasksTitle">⚡ Running (0)</span>
+        <span class="active-tasks-poll" id="activeTasksPollBadge"></span>
+        <button type="button" class="active-tasks-toggle" id="activeTasksToggle" aria-expanded="true" title="Toggle active tasks">▴</button>
+      </div>
+      <div class="active-tasks-list" id="activeTasksList"></div>
+    </section>
     <div class="side-pane" id="paneSessions">
       <div class="group-bar" id="groupBar"></div>
       <div class="status-line" id="statusLine" aria-live="polite">…</div>
@@ -102,7 +111,10 @@
       <div class="vk-split-main">
         <div class="viewer-head vk-hidden" id="viewerHead">
           <div style="min-width:0;flex:1">
-            <div class="viewer-title" id="vTitle"></div>
+            <div class="viewer-title-row">
+              <div class="viewer-title" id="vTitle"></div>
+              <span class="badge settled vk-hidden" id="vSettledBadge">SETTLED</span>
+            </div>
             <div class="viewer-sub" id="vSub"></div>
           </div>
           <div class="viewer-actions">
@@ -117,7 +129,14 @@
             <label class="chk vk-hidden" id="recallRestartWrap"><input id="chkRecallRestart" type="checkbox" checked /><span id="lblRecallRestart">Restart</span></label>
             <button id="btnRecall" class="recall vk-hidden" type="button">⚡ Recall</button>
             <button id="btnCopyId" type="button">Copy ID</button>
-            <button class="primary" id="btnExport" type="button">Export MD</button>
+            <div class="aav-export-group" id="exportGroup">
+              <button class="primary" id="btnExport" type="button">Export MD</button>
+              <button class="primary aav-export-caret" id="btnExportOpts" type="button" aria-haspopup="true" aria-expanded="false" title="Export options">▾</button>
+              <div class="aav-export-menu vk-hidden" id="exportOptsMenu" role="menu">
+                <label class="chk"><input id="chkExportFm" type="checkbox" checked /><span id="lblExportFm">YAML Frontmatter</span></label>
+                <label class="chk"><input id="chkExportTs" type="checkbox" checked /><span id="lblExportTs">Timestamps</span></label>
+              </div>
+            </div>
           </div>
         </div>
         <div class="aav-infind-bar vk-hidden" id="inFindBar">

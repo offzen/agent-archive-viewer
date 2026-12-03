@@ -2,6 +2,35 @@
 
 All notable changes to `agent-archive-viewer` are documented in this file.
 
+## [0.3.2] - 2026-12-03
+
+Feature, stabilization, and security-hardening release adding session pagination, `archive-viewer index` cache maintenance & self-healing, live T3 active-task observability, `SETTLED` session filtering, Codex CLI bootstrap header stripping, DST-safe browser-local timestamp rendering, and hardened adapter/query/deployment guards.
+
+### Added
+- **Session Pagination & Derived SQLite FTS5 Maintenance (`bin/archive-viewer.mjs`, `lib/core/local-index.mjs`, `lib/server.mjs`, `public/app.js`)**:
+  - Server-side `limit` / `offset` pagination (`total`, `hasMore`, deterministic secondary tie-break ordering) across `/api/sources/:id/sessions` and `/api/search`, paired with Web UI `Load more` pagination and cross-source `View more in source →` drill-down;
+  - New `archive-viewer index <status|rebuild|vacuum|drop>` (`reindex` alias) CLI subcommands with strict `.aav-cache-meta` + inode ownership guards that refuse to touch source databases (`statev2.sqlite`, `session-query.sqlite`, `cold-catalog.sqlite`), micro-batched (`100` docs/tx) sync with `PRAGMA wal_checkpoint(TRUNCATE)`, automatic corrupt-cache self-healing (`lastRecovery` in `/api/health`), `doctor --strict`, and `HEAD` probe support on `/`, `/index.html`, `/assets/*`, `/healthz`, and `/api/health`.
+- **Read-Only Active Task Monitor & Markdown Export Toggles (`lib/sources/t3-adapter.mjs`, `lib/core/export.mjs`, `lib/server.mjs`, `public/`)**:
+  - `GET /api/active-tasks` endpoint, collapsible sidebar `⚡ Active Tasks` panel with adaptive `4s / 12s` polling (paused when hidden), live `#activeRunBanner` step trail, and redacted streaming draft preview for active T3 runs;
+  - Optional `--no-frontmatter` and `--no-timestamps` flags on `archive-viewer export`, matching `?frontmatter=` / `?timestamps=` query toggles on `GET /api/sources/:id/sessions/:sid/export.md` and Web UI export menu checkboxes.
+- **T3 `SETTLED` Filter, `lastMessageAt` Ordering, Codex Title Stripping & MCP Status Sync (`lib/sources/t3-adapter.mjs`, `lib/sources/claude-codex-adapter.mjs`, `lib/mcp/*.mjs`, `public/`)**:
+  - Project T3 `settled`, `settledAt`, and real conversational `lastMessageAt` (`settledOverride` precedence), sort and date-filter session lists by `lastMessageAt DESC`, render `SETTLED` badges, and add server-backed `Hide settled` (`exclude_settled=1`) filtering across `/api/sources/:id/groups`, `/api/sources/:id/sessions`, and `/api/search`;
+  - Strip injected `# AGENTS.md instructions`, `<INSTRUCTIONS>`, `<environment_context>`, `<permissions instructions>`, and `<collaboration_mode>` bootstrap blocks from Codex CLI titles with automatic `extractor_version:codex` derived-index refresh;
+  - Distinguish `MCP Ready` / `MCP Standby` / `MCP Disconnected` in the top-bar badge with bounded standby rechecks (`1.5s / 3s / 6s`), post-RPC health sync, `#aavStatusMcpSec` diagnostics, deduplicated modal warnings, bounded `McpStdioBridge` auto-reconnect, and `AsyncLocalStorage`-scoped HTTP `400/401/403/404/410` session re-handshake recovery.
+- **Browser-Local Timestamps & DST-Safe Local-Day Filters (`lib/core/date-filter.mjs`, `lib/sources/markdown-adapter.mjs`, `public/app.js`)**:
+  - Render Web UI session cards, prompt outlines, reader headers, message timestamps, settled notices, and diagnostic sync times in the browser's local timezone with dual `UTC±HH:MM` + raw `UTC` hover tooltips, while keeping Markdown exports timezone-neutral;
+  - Push closed browser-local day bounds (`00:00:00.000` through `nextDayStart - 1ms` with explicit `±HH:MM` offsets, safe across `23:59` DST transitions) to `Today / 7d / 30d / Custom` filters, and preserve bare `YYYY-MM-DD` Markdown frontmatter dates without negative-offset day shifts.
+- **Container `HEALTHCHECK`, Systemd Sandboxing & Repository Templates (`Dockerfile`, `examples/archive-viewer.service`, `.github/`)**:
+  - Add `/healthz` `HEALTHCHECK` to `Dockerfile`, enable `ProtectSystem=strict`, `ProtectHome=read-only`, `PrivateTmp=yes`, and `CacheDirectory=agent-archive-viewer` (`0700`) in `examples/archive-viewer.service`, and add `.github` Issue and Pull Request templates.
+
+### Fixed
+- **DSH v4 `zstd` Decode Guards & Host-Path Redaction (`lib/sources/dsh-adapter.mjs`, `lib/server.mjs`)**:
+  - Map missing `zstd` binaries (`ENOENT`) to `HTTP 503` (`DSH_ZSTD_UNAVAILABLE`), decompressed archives exceeding `64 MiB` (`ENOBUFS` / `ERR_CHILD_PROCESS_STDIO_MAXBUFFER`) to `HTTP 413` (`DSH_ARCHIVE_TOO_LARGE`), and corrupt or signal-terminated streams to `HTTP 500` (`DSH_ZSTD_DECODE_FAILED`) with raw host file paths stripped and `redactText()` applied.
+- **Strict Environment JSON & HTTP/CLI Query Validation (`lib/config.mjs`, `lib/server.mjs`, `bin/archive-viewer.mjs`)**:
+  - Validate `MCP_ARGS_JSON` as a JSON array and `MCP_HEADERS_JSON` as a plain JSON object (filtering `__proto__` / `constructor` / `prototype`), reject invalid `since` / `until` dates with CLI exit code `2` or `HTTP 400`, and enforce `scope` (`curated|sessions|all`), `mode` (`hybrid|semantic|docs|code|workspace`), and integer `max_results` (`1..50`, forwarded up to `50` without `20`-cap clamping) on `/api/mcp/search` and `/api/mcp/compare`.
+- **T3 Search Scan-Cap Boundary Accuracy & Unscanned Match Notice (`lib/sources/t3-adapter.mjs`, `lib/server.mjs`, `public/app.js`, `public/i18n.js`)**:
+  - Probe `scanCap + 1` rows across T3 `fts5`, `like-scan`, and `regex` search branches so exact `rows === scanCap` results no longer report false `truncated: true`, while capped results expose `totalIsLowerBound: true`, `unscannedMatches: true` on the final scanned page, and a `.aav-scan-cap-note` footer banner in the Web UI (even when MCP is configured).
+
 ## [0.3.1] - 2026-11-29
 
 Reliability & observability patch release fixing silent FTS5-missing search degradation, adding structured CLI JSON search output, and exposing live index/source diagnostics in the Web UI.

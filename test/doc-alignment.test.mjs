@@ -42,6 +42,9 @@ test('Documentation-Alignment Gate: version, Node baseline, C3 doc separation, C
   assert.ok(userGuide.includes(`v${pkg.version}`), `docs/USER-GUIDE.md missing version v${pkg.version}`);
   assert.ok(userGuide.includes('--json'), 'docs/USER-GUIDE.md must document CLI search --json');
   assert.ok(userGuide.includes('索引与数据源状态'), 'docs/USER-GUIDE.md must document the Index & Source Diagnostics modal');
+  assert.ok(userGuide.includes('当前浏览器本地时间'), 'docs/USER-GUIDE.md must document browser-local timestamp rendering');
+  assert.ok(readme.includes('browser-local timestamp'), 'README.md must document browser-local timestamp rendering');
+  assert.ok(manual.includes('按浏览器本地时区渲染'), 'docs/MANUAL.md must document Web SPA browser-local time vs UTC export');
   assert.ok(userGuide.includes('>=22.16.0'), 'docs/USER-GUIDE.md must state Node.js >=22.16.0');
   assert.ok(manual.includes(`v${pkg.version}`), `docs/MANUAL.md missing version v${pkg.version}`);
   assert.ok(manual.includes('>=22.16.0'), 'docs/MANUAL.md must state Node.js >=22.16.0');
@@ -71,6 +74,11 @@ test('Documentation-Alignment Gate: version, Node baseline, C3 doc separation, C
     'search',
     'export',
     'doctor',
+    'index',
+    'index status',
+    'index rebuild',
+    'index vacuum',
+    'index drop',
     'mcp scan',
     'mcp link',
     'mcp probe',
@@ -99,10 +107,16 @@ test('Documentation-Alignment Gate: version, Node baseline, C3 doc separation, C
     '/healthz',
     '/api/auth/login',
     '/api/health',
+    '/api/active-tasks',
     '/api/mcp/onboarding',
     '/api/docs/manual',
     '/api/admin/reload',
     '/api/sources',
+    '/api/sources/:id/groups',
+    '/api/sources/:id/sessions',
+    '/api/sources/:id/sessions/:sid',
+    '/api/sources/:id/sessions/:sid/export.md',
+    '/api/sources/:id/recall',
     '/api/search',
     '/api/fs/roots',
     '/api/fs/tree',
@@ -322,6 +336,29 @@ test('Documentation-Alignment Live Contract Check: CLI search --json exit codes 
     const rxSearch = await (await fetch(`${base}/api/search?q=DocContractToken123&regex=1`)).json();
     assert.equal(rxSearch.ok, true);
     assert.equal(rxSearch.results.find(r => r.source === 'dsh')?.engine, 'unsupported');
+
+    // Verify OPS-02 locked HTTP routes (/api/active-tasks & /api/sources/:id/*) and CLI index status --json at runtime
+    const activeRes = await fetch(`${base}/api/active-tasks`);
+    assert.equal(activeRes.status, 200);
+    assert.equal((await activeRes.json()).ok, true);
+    const mdGroupsRes = await fetch(`${base}/api/sources/markdown/groups`);
+    assert.equal(mdGroupsRes.status, 200);
+    assert.equal((await mdGroupsRes.json()).ok, true);
+    const mdSessRes = await fetch(`${base}/api/sources/markdown/sessions?limit=5`);
+    assert.equal(mdSessRes.status, 200);
+    const mdSessJson = await mdSessRes.json();
+    assert.equal(mdSessJson.ok, true);
+    assert.ok(mdSessJson.items.length >= 1);
+    const sid0 = encodeURIComponent(mdSessJson.items[0].id);
+    assert.equal((await fetch(`${base}/api/sources/markdown/sessions/${sid0}`)).status, 200);
+    assert.equal((await fetch(`${base}/api/sources/markdown/sessions/${sid0}/export.md`)).status, 200);
+    const idxRun = spawnSync(
+      process.execPath,
+      [cliBin, 'index', 'status', '--index-db', idxDb, '--no-auto-discover', '--json'],
+      { encoding: 'utf8' },
+    );
+    assert.equal(idxRun.status, 0, idxRun.stderr);
+    assert.equal(JSON.parse(idxRun.stdout).ok, true);
   } finally {
     if (srv) await new Promise(resolve => srv.close(resolve));
     fs.rmSync(tmp, { recursive: true, force: true, maxRetries: 3, retryDelay: 50 });

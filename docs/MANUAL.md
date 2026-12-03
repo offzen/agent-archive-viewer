@@ -1,6 +1,6 @@
 # Agent Archive Viewer 配置与技术参考手册（Configuration & Reference Manual）
 
-> 适用版本：`v0.3.1`（Node.js `>=22.16.0`，零外部 npm 运行时依赖）
+> 适用版本：`v0.3.2`（Node.js `>=22.16.0`，零外部 npm 运行时依赖）
 > 新手 3 分钟安装启动、SSH 端口转发、Web 界面全功能导览、快捷键与排障 FAQ 请先阅读 **[用户操作手册（USER-GUIDE.md）](USER-GUIDE.md)**。
 
 ---
@@ -67,10 +67,10 @@ flowchart TB
 
 | 路径 | 职责说明 |
 | :--- | :--- |
-| `bin/archive-viewer.mjs` | 统一 CLI 入口，提供 `serve`、`init`、`search`、`export`、`doctor`、`mcp (scan\|link\|probe)` 六类子命令 |
+| `bin/archive-viewer.mjs` | 统一 CLI 入口（内置 `node:sqlite` 运行期前置守卫），提供 `serve`、`init`、`search`、`export`、`doctor`、`index (status\|rebuild\|vacuum\|drop)`、`mcp (scan\|link\|probe)` 七类子命令 |
 | `bin/dsh-recall.mjs` | 独立内置的 DSH 冷会话唤醒脚本（零私有硬编码，支持 `--dsh-root` / `--service` / `--restart` / `--json`） |
 | `lib/config.mjs` | 配置加载器，处理 `~` 展开、多级优先级合并、安全自动探测以及 Claude/Cursor `mcpServers` JSON 直接兼容 |
-| `lib/core/local-index.mjs` | 基于内置 `node:sqlite` 的增量本地 FTS5（`trigram`）检索缓存库，按 `(mtimeMs, sizeBytes)` 增量同步脱敏全文 |
+| `lib/core/local-index.mjs` | 基于内置 `node:sqlite` 的增量本地 FTS5（`trigram`）检索缓存库，按微批事务（默认每批 `100` 条）流式同步脱敏全文、自动回收 WAL 并对确认损坏的派生缓存库安全自愈重建 |
 | `lib/server.mjs` | 无依赖 HTTP 服务，承载静态资源、跨源检索、日期过滤、安全图片流、MCP 插件引导与配置热重载 |
 | `lib/core/security.mjs` | 绑定策略校验、时序安全（`timingSafeEqual`）令牌校验、CSRF/Origin 校验与 CSP 响应头 |
 | `lib/core/fs-browser.mjs` | 只读目录浏览、安全文本/Diff 读取器与安全图片/SVG 流式读取器（支持 60+ 扩展名语言高亮映射） |
@@ -101,19 +101,25 @@ node bin/archive-viewer.mjs [serve] --config ./archive-viewer.local.json
 # 2. 扫描本机默认源，生成初始配置文件（权限自动设为 0600；加 --with-mcp 可顺带导入检测到的本机 MCP）
 node bin/archive-viewer.mjs init --out ./archive-viewer.local.json
 
-# 3. 诊断运行时环境（Node 版本、SQLite FTS5 探活、zstd、本地索引状态与降级原因、各数据源健康/跳过计数；加 --probe-mcp 实测 MCP 握手）
-node bin/archive-viewer.mjs doctor --config ./archive-viewer.local.json --probe-mcp
+# 3. 诊断运行时环境（默认退出码 0；加 --strict 在 FTS5/索引/源检查异常时返回退出码 1；加 --probe-mcp 实测握手且失败返回退出码 1）
+node bin/archive-viewer.mjs doctor --config ./archive-viewer.local.json --probe-mcp --strict
 
-# 4. 终端跨源快速全文搜索（可选追加 --json 输出结构化 JSON，含 0 命中 totalHits: 0）与脱敏导出
+# 4. 维护本地派生 SQLite FTS5 索引库（status 查看主库/-wal 体积与同步状态，rebuild/reindex 重建并截断 WAL，vacuum 压缩，drop 幂等清理；硬红线禁止触碰源数据库）
+node bin/archive-viewer.mjs index status --config ./archive-viewer.local.json [--index-db ./search-index.sqlite] [--json]
+node bin/archive-viewer.mjs index rebuild --config ./archive-viewer.local.json [--json]
+node bin/archive-viewer.mjs index vacuum --config ./archive-viewer.local.json [--json]
+node bin/archive-viewer.mjs index drop --config ./archive-viewer.local.json [--json]
+
+# 5. 终端跨源快速全文搜索（可选追加 --json 输出结构化 JSON，含 0 命中 totalHits: 0）与脱敏导出
 node bin/archive-viewer.mjs search "关键词" --config ./archive-viewer.local.json --role assistant --regex --since 2026-01-01 --until 2026-12-31 --limit 20 --json
-node bin/archive-viewer.mjs export t3 <thread-id> -o ./session.md
+node bin/archive-viewer.mjs export t3 <thread-id> -o ./session.md [--no-frontmatter] [--no-timestamps]
 
-# 5. 可选 MCP 检索插件向导（扫描宿主机已有配置 / 一键握手绑定 / 在线探针）
+# 6. 可选 MCP 检索插件向导（扫描宿主机已有配置 / 一键握手绑定 / 在线探针）
 node bin/archive-viewer.mjs mcp scan [--json]
 node bin/archive-viewer.mjs mcp link ~/gitea-search-mcp --mirror-root /srv/gitea-mirror --owners my-org [--no-probe] --config ./archive-viewer.local.json
 node bin/archive-viewer.mjs mcp probe --config ./archive-viewer.local.json
 
-# 6. 独立 DSH 冷归档会话唤醒脚本
+# 7. 独立 DSH 冷归档会话唤醒脚本
 node bin/dsh-recall.mjs <session-id> --dsh-root /srv/dsh [--service dsh.service] [--restart] [--json]
 ```
 
@@ -132,10 +138,12 @@ node bin/dsh-recall.mjs <session-id> --dsh-root /srv/dsh [--service dsh.service]
 | `--only <list>` / `--source <id>` | `ARCHIVE_VIEWER_ONLY` | `onlySources` | 逗号分隔启用子集（大小写不敏感，如 `t3,dsh,markdown`；未知源 ID 报错但绝不回显原始环境变量值） |
 | `--role <role>` | — | — | CLI `search` 按消息角色过滤（仅支持 `user` 或 `assistant`） |
 | `--regex` | — | — | CLI `search` 启用安全正则表达式匹配（内置长度与嵌套量词 ReDoS 校验） |
-| `--since <YYYY-MM-DD>` | — | — | CLI `search` 起始日期/ISO 时间过滤（闭区间） |
-| `--until <YYYY-MM-DD>` | — | — | CLI `search` 结束日期/ISO 时间过滤（闭区间） |
+| `--since <YYYY-MM-DD>` | — | — | CLI `search` 起始日期/ISO 时间过滤（闭区间；非法日期以退出码 `2` 报错拒绝） |
+| `--until <YYYY-MM-DD>` | — | — | CLI `search` 结束日期/ISO 时间过滤（闭区间；非法日期以退出码 `2` 报错拒绝） |
 | `--limit <num>` | — | — | CLI `search` 每个数据源返回上限（默认 `20`） |
 | `-o <path>` / `--out <path>` | — | — | `init` / `export` / `mcp link` 输出文件路径（权限强制 `0600`） |
+| `--no-frontmatter` | — | — | `export` 子命令剥离 YAML Frontmatter 元信息头 |
+| `--no-timestamps` | — | — | `export` 子命令剥离会话头部时间与消息时间戳 |
 | `--t3-db <path>` | `T3_STATE_DB` | `sources.t3.dbPath` | 自动探测 `~/.t3/userdata/statev2.sqlite` |
 | `--dsh-root <path>` | `DSH_ROOT` | `sources.dsh.root` | DSH 实例根目录（自动挂载 `state/.dsh/session-query.sqlite` 只读 FTS5） |
 | `--dsh-recall <path>` | `RECALL_BIN` | `sources.dsh.recallCmd` | 可选 DSH 冷会话唤醒脚本路径 |
@@ -147,19 +155,20 @@ node bin/dsh-recall.mjs <session-id> --dsh-root /srv/dsh [--service dsh.service]
 | `--aider-dir <path>` | `AIDER_DIRS` | `sources.aider.dirs` | 扫描 `.aider.chat.history.md` 的仓库根目录（可重复） |
 | `--opencode-dir <path>` | `OPENCODE_SESSIONS_DIR` | `sources.opencode.dir` | 自动探测 `~/.local/share/opencode/storage/session` |
 | `--root <path>` | `VIEWER_FILE_ROOTS` | `workspaceRoots` | 额外允许的只读工作区根目录 |
-| `--index-db <path>` | `ARCHIVE_VIEWER_INDEX_DB` | `indexDbPath` | 默认 `~/.cache/agent-archive-viewer/search-index.sqlite` |
-| `--no-local-index` | `ARCHIVE_VIEWER_NO_LOCAL_INDEX=1` | `localIndex: false` | 关闭本地派生 SQLite FTS5 索引（回退实时文件扫描） |
+| `--index-db <path>` | `ARCHIVE_VIEWER_INDEX_DB` | `indexDbPath` | 默认 `~/.cache/agent-archive-viewer/search-index.sqlite`（供 `serve` / `search` / `doctor` / `index` 共用） |
+| `--no-local-index` | `ARCHIVE_VIEWER_NO_LOCAL_INDEX=1` | `localIndex: false` | 关闭本地派生 SQLite FTS5 索引（6 个文件源自动回退直接文件扫描） |
 | `--mcp-cmd <cmd>` | `MCP_CMD` / `MCP_BIN` | `mcp.command` | 可选只读 stdio MCP Server 启动命令 |
-| `--mcp-arg <arg>` | `MCP_ARGS_JSON` | `mcp.args` | 可重复传参追加 stdio MCP 启动参数 |
+| `--mcp-arg <arg>` | `MCP_ARGS_JSON` | `mcp.args` | 可重复传参追加 stdio MCP 启动参数（`MCP_ARGS_JSON` 强制校验为合法 JSON 数组，空串忽略，语法错误或非数组以退出码 `2` 报错） |
 | `--mcp-url <url>` | `MCP_URL` | `mcp.url` | 可选只读 Streamable HTTP / SSE MCP 地址 |
-| `--mcp-header <K:V>` | `MCP_HEADERS_JSON` | `mcp.headers` | 可重复传参为 `--mcp-url` 注入请求头 |
+| `--mcp-header <K:V>` | `MCP_HEADERS_JSON` | `mcp.headers` | 可重复传参为 `--mcp-url` 注入请求头（`MCP_HEADERS_JSON` 强制校验为纯 JSON 对象并过滤原型链污染键，空串忽略，语法错误或非纯对象以退出码 `2` 报错） |
 | `--mcp-profile <name>` | `MCP_PROFILE` | `mcp.profile` | `auto` / `generic-search` / `gitea-search-v2` / `gitea-search-v2.1` / 自定义 ID |
 | `--mirror-root <dir>` | — | `mcp.env.GITEA_MIRROR_ROOT` | `mcp link` 时写入本地 Git/Forgejo 裸镜像根目录 |
 | `--owners <org1,org2>` | — | `mcp.env.GITEA_OWNERS` | `mcp link` 时写入允许检索的组织/用户列表（逗号分隔） |
-| `--probe-mcp` | — | — | `doctor` 子命令执行实时 MCP 握手探测 |
+| `--probe-mcp` | — | — | `doctor` 子命令执行实时 MCP 握手探测（握手失败时退出码返回 `1`） |
+| `--strict` | — | — | `doctor` 严格模式：SQLite FTS5 不可用、本地索引降级或任一数据源检查失败时返回退出码 `1` |
 | `--no-probe` | — | — | `mcp link` 写入配置时跳过实时 MCP 握手校验 |
 | `--with-mcp` | — | — | `init` 生成配置时自动导入首个检测到的宿主机 MCP 候选 |
-| `--json` | — | — | `search` / `mcp scan`（及 `dsh-recall`）输出结构化 JSON（含错误、截断状态与 0 命中） |
+| `--json` | — | — | `search` / `index` / `mcp scan`（及 `dsh-recall`）输出结构化 JSON（含错误、截断状态与 0 命中） |
 | `--no-auto-discover` | `ARCHIVE_VIEWER_NO_AUTODISCOVER=1` | `disableAutoDiscovery` | `false`（隔离沙箱/测试环境下关闭默认 `$HOME` 探测） |
 | `-v` / `--version` | — | — | 输出当前版本号 |
 | `-h` / `--help` | — | — | 输出命令行帮助说明 |
@@ -216,11 +225,23 @@ node bin/dsh-recall.mjs <session-id> --dsh-root /srv/dsh [--service dsh.service]
 - **退出码（Exit Code）语义**：
   - **`0`**：检索正常完成（包括至少 1 个支持该查询模式的源成功完成检索且命中数为 `0` 的普通零命中场景）。
   - **`1`**：运行期/数据源不可用错误（`--only` / `--source` 指定的源全部不可用、所有参与检索的源运行失败，或启用 `--regex` 时所有已激活数据源均因不支持正则被排除，`ok: false`）。
-  - **`2`**：命令行用法或参数校验错误（缺少 `<query>`、未知选项、非法的 `--role` / `--limit` / `--port` / `--source` / `ARCHIVE_VIEWER_ONLY`，或语法错误/存在 ReDoS 风险的 `--regex` 表达式）。
+  - **`2`**：命令行用法或参数校验错误（缺少 `<query>`、未知选项、非法的 `--role` / `--limit` / `--since` / `--until` / `--port` / `--source` / `ARCHIVE_VIEWER_ONLY` / `MCP_ARGS_JSON` / `MCP_HEADERS_JSON`，或语法错误/存在 ReDoS 风险的 `--regex` 表达式）。
 
-### 3.5 容器（Docker）与 Systemd 常驻部署
+### 3.5 本地索引维护 CLI（`index`）、`doctor` 退出码与运行期守卫
 
-- **Docker 容器运行**（`Dockerfile` 默认以非特权 `USER node` 运行并设置 `ENV HOST=0.0.0.0`；按非回环强制鉴权策略，必须提供 `ARCHIVE_VIEWER_TOKEN`）：
+- **Node.js `node:sqlite` 运行期前置守卫**：在旧版 Node.js（缺失内置 `node:sqlite`）下调用 `archive-viewer` 时，入口在加载业务模块前即捕获并输出升级至 `Node.js >=22.16.0` 的友好提示（携带 `--json` 时输出 `{ "ok": false, "error": "..." }`），以退出码 **`1`** 干净退出。
+- **`serve` 启动状态标识**：启动日志保留 `[agent-archive-viewer] listening on http://<host>:<port> (sources: ...)` 前缀并追加 `(fts5: on|degraded|disabled)`。
+- **`doctor` 退出码约定**：默认不带 `--strict` / `--probe-mcp` 时始终输出诊断 JSON 并以退出码 **`0`** 退出；传入 `--strict`（当 FTS5 不可用、已启用的本地索引降级、无可用源或任一配置源不可用时）或传入 `--probe-mcp` 且 MCP 握手失败时，返回退出码 **`1`**。
+- **`archive-viewer index <status|rebuild|vacuum|drop>`**（`reindex` 为 `rebuild` 兼容别名）：
+  - **源数据库保护硬红线**：代码层强制校验目标路径仅限派生索引缓存库 `indexDbPath`——拒绝符号链接、硬链接、目录、`sources.t3.dbPath`（及 `statev2.sqlite`）、`sources.dsh` 目录下任何文件（含 `session-query.sqlite` / `cold-catalog.sqlite`）以及任何未通过派生缓存归属校验（专用表结构白名单或 `.aav-cache-meta` 标记）的外源 SQLite / 非 SQLite 文件。
+  - `status`：只读输出主库 `dbBytes`、`-wal` `walBytes`、`indexedDocs`、`fts5Supported`、跨进程持久化的 `lastSyncAt` 及 `degradedReason`。
+  - `rebuild` / `reindex`：清理旧派生缓存库并按微批事务重新同步全部已启用文件源（任一源同步或 checkpoint 报错即以非零退出码终止），完成后执行 `PRAGMA wal_checkpoint(TRUNCATE)`；在无并发读取事务持有旧快照时将 `-wal` 截断归零（`walTruncated: true`），若存在活跃读取器则如实报告 `checkpointBusy: true`。
+  - `vacuum`：执行 `PRAGMA wal_checkpoint(TRUNCATE)` + `VACUUM` 回收空闲页，并在无并发读锁时截断 `-wal`（若繁忙则报告 `checkpointBusy: true`）。
+  - `drop`：校验派生缓存归属后幂等移除派生 `.sqlite` 及其 `-wal` / `-shm` / `.aav-cache-meta` 附属文件。
+
+### 3.6 容器（Docker）与 Systemd 常驻部署
+
+- **Docker 容器运行**（`Dockerfile` 默认以非特权 `USER node` 运行、内置 `/healthz` `HEALTHCHECK`，并设置 `ENV HOST=0.0.0.0`；按非回环强制鉴权策略，必须提供 `ARCHIVE_VIEWER_TOKEN`）：
   ```bash
   docker build -t agent-archive-viewer .
   docker run --rm -p 127.0.0.1:3080:3080 \
@@ -228,7 +249,7 @@ node bin/dsh-recall.mjs <session-id> --dsh-root /srv/dsh [--service dsh.service]
     -v "$HOME/.claude/projects:/data/claude:ro" \
     agent-archive-viewer --no-auto-discover --claude-dir /data/claude
   ```
-- **Systemd 守护进程**：参考 `examples/archive-viewer.service`（默认监听 `127.0.0.1:3080`、限制 `MemoryMax=256M` 与 `NoNewPrivileges=yes`），配合 SSH 本地端口转发即可免公网暴露安全访问。
+- **Systemd 守护进程**：参考 `examples/archive-viewer.service`（默认监听 `127.0.0.1:3080`、配置 `MemoryHigh=384M` / `MemoryMax=512M`、`NoNewPrivileges=yes`、`ProtectSystem=strict`、`ProtectHome=read-only`、`PrivateTmp=yes` 以及专属可写缓存目录 `CacheDirectory=agent-archive-viewer` `CacheDirectoryMode=0700` 与 `Environment=ARCHIVE_VIEWER_INDEX_DB=/var/cache/agent-archive-viewer/search-index.sqlite`；若启用 `dsh-recall` 冷会话唤醒，按需配置 `ReadWritePaths=<dsh-root>/state/.dsh` 放行热层状态目录及其锁文件与原子临时文件），配合 SSH 本地端口转发即可免公网暴露安全访问。
 
 ---
 
@@ -236,11 +257,11 @@ node bin/dsh-recall.mjs <session-id> --dsh-root /srv/dsh [--service dsh.service]
 
 | 数据源 | ID | 底层读取方式 | 本地检索引擎 | 角色过滤 | 正则搜索 | 分组维度 | 特色能力 |
 | :--- | :--- | :--- | :--- | :---: | :---: | :--- | :--- |
-| **T3 Code** | `t3` | `node:sqlite` 只读打开 `statev2.sqlite` | 原生 FTS5 `trigram` + 短词 `LIKE` / Regex 回退 | 支持 | 支持 | T3 项目 | 自动过滤 subagent；解析 `t3-context://` 本地附件；支持 `t3-thread://` 跨会话跳转 |
-| **DSH Sessions** | `dsh` | 扫描 `hot` + `cold-vault`；`zstd -dc` 解码多帧 `.v4.jsonl.zstd` | 只读挂载 `session-query.sqlite` (`persisted_docs` FTS5) + `cold-catalog.sqlite` + 元数据兜底 | 支持（有 `session-query.sqlite` 时） | 不支持 | Hot Tier / Cold Vault | 严格 `MATCH` 驱动避免虚拟表全表扫描；支持 `HOT`/`COLD` 标记与冷会话一键唤醒 |
+| **T3 Code** | `t3` | `node:sqlite` 只读打开 `statev2.sqlite` | 原生 FTS5 `trigram` + 短词 `LIKE` / Regex 回退 | 支持 | 支持 | T3 项目（自动过滤 0 会话空项目） | 自动过滤 subagent；解析 `t3-context://` 本地附件；支持 `t3-thread://` 跨会话跳转；声明 `activeTasks` 实时只读监控（`listActiveTasks` + `activeRun` + `streamingDraft`）；声明 `settledFilter` 能力，解析 `settledOverride`/`settledAt` 并在列表与标题回退检索中按真实末条对话时间 `lastMessageAt` 排序与日期过滤；检索按 `scanCap + 1` 精确探测截断（恰达上限不误报 `truncated`，超出时标记 `totalIsLowerBound` 与末页 `unscannedMatches`） |
+| **DSH Sessions** | `dsh` | 扫描 `hot` + `cold-vault`；`zstd -dc` 解码多帧 `.v4.jsonl.zstd` | 只读挂载 `session-query.sqlite` (`persisted_docs` FTS5) + `cold-catalog.sqlite` + 元数据兜底 | 支持（有 `session-query.sqlite` 时） | 不支持 | Hot Tier / Cold Vault | 严格 `MATCH` 驱动避免虚拟表全表扫描；支持 `HOT`/`COLD` 标记与冷会话一键唤醒；v4 解码对缺失 `zstd` 返回 `503`（`DSH_ZSTD_UNAVAILABLE`）、超 `64 MiB`（`ENOBUFS` / `MAXBUFFER`）返回 `413`（`DSH_ARCHIVE_TOO_LARGE`）、损坏帧返回掩码宿主路径且脱敏的 `500` |
 | **Markdown Archives** | `markdown` | 递归扫描本地 `.md/.markdown/.mdx` 目录 | 增量本地 FTS5 `trigram`（BM25 排序）+ 短词 `LIKE` / Regex 回退 | 支持（启用本地索引时） | 支持 | YAML `project` 字段或目录名 | 自动解析 YAML Frontmatter；多轮 `## user` / `## assistant` 自动按气泡渲染；索引模式下上限提升至 `8,000` 文件 |
 | **Claude Code** | `claude` | 递归扫描 `~/.claude/projects/**/*.jsonl` | 增量本地 FTS5 `trigram` + Regex 回退 | 支持 | 支持 | 工作区目录名 | 自动跳过 `isSidechain` 旁路记录，自动提取 `cwd` 注册为工作区根；索引模式下上限 `4,000` 文件 |
-| **Codex CLI** | `codex` | 递归扫描 `~/.codex/sessions/**/*.jsonl` | 增量本地 FTS5 `trigram` + Regex 回退 | 支持 | 支持 | 工作区目录名 | 解析 `session_meta` 与 `response_item(message)`，过滤 `developer` 系统提示 |
+| **Codex CLI** | `codex` | 递归扫描 `~/.codex/sessions/**/*.jsonl` | 增量本地 FTS5 `trigram` + Regex 回退 | 支持 | 支持 | 工作区目录名 | 解析 `session_meta` 与 `response_item(message)`，过滤 `developer` 系统提示；自动剥离 `# AGENTS.md instructions` / `<INSTRUCTIONS>` / `<environment_context>` / `<permissions instructions>` / `<collaboration_mode>` 引导头提取真实标题（空余回退 `Codex <id8>`），并通过 `index_state.extractor_version:codex` 在不破坏 `OWNERSHIP_MAGIC` 下自动刷新旧派生缓存 |
 | **Gemini CLI** | `gemini` | 递归扫描 `~/.gemini/tmp/**/chats/session-*.json` | 增量本地 FTS5 `trigram` + Regex 回退 | 支持 | 支持 | 工作区/目录名 | 兼容 `user` / `gemini` / `model` 角色与 `parts` 数组 |
 | **Aider** | `aider` | 扫描配置目录下的 `.aider.chat.history.md` | 增量本地 FTS5 `trigram` + Regex 回退 | 支持 | 支持 | 仓库目录名 | 自动将 `# aider chat started` 与 `#### ` 提问切分为结构化对话轮次 |
 | **OpenCode** | `opencode` | 递归扫描 `~/.local/share/opencode/storage/session/**/*.json` | 增量本地 FTS5 `trigram` + Regex 回退 | 支持 | 支持 | 工作区目录名 | 读取标准 JSON 会话记录与工作区目录 |
@@ -254,7 +275,7 @@ node bin/dsh-recall.mjs <session-id> --dsh-root /srv/dsh [--service dsh.service]
 `agent-archive-viewer` 的分屏代码阅读与外部 IDE 深链依赖宿主机真实路径坐标系，且 Claude Desktop、Cursor、Codex 等客户端均在宿主机以原生 `stdio` 运行 MCP。通过原生 `stdio` 绑定 `gitea-search-mcp`：
 - **一次安装、四端共享**：Claude、Cursor、Codex 与 Archive Viewer 共享同一份本地裸镜像与 FTS5 索引库，零重复部署；
 - **零网络暴露面**：`stdio` 子进程不监听任何 TCP 端口；
-- **零手动重启**：以 `--config ./archive-viewer.local.json` 启动服务后，运行 `archive-viewer mcp link ... --config ./archive-viewer.local.json`，在浏览器点击顶栏 `🔄`（或引导页的「立即检测并热加载」按钮）即可在线激活（`host`/`port` 监听变更除外）。
+- **零手动重启与断线自愈**：以 `--config ./archive-viewer.local.json` 启动服务后，运行 `archive-viewer mcp link ... --config ./archive-viewer.local.json`，在浏览器点击顶栏 `🔄`（或引导页的「立即检测并热加载」按钮）即可在线激活（`host`/`port` 监听变更除外）；`stdio` 桥接（`McpStdioBridge`，支持可选 `handshakeTimeoutMs`，默认 `12000ms`）在冷启动瞬时异常退出、握手超时或非 RPC 传输断连时按有界退避自动重连，对显式 JSON-RPC `initialize` 拒绝及 `ENOENT`/`EACCES` 快速失败不循环拉起，并在显式手动调用 `ensureConnected()` 时重武装已耗尽的重试计数；Web SPA 在 `MCP 待命` 时执行有界退避复查（`1500ms / 3000ms / 6000ms`）、实时 MCP 调用后同步 `/api/health` 并在状态弹窗内渲染独立的 `#aavStatusMcpSec` 诊断栏；`Streamable HTTP` 桥接支持会话 ID 过期（`400`/`401`/`403`/`404`/`410`）透明单次重握手自愈。
 
 ### 5.2 三种接入方式
 
@@ -300,25 +321,26 @@ node bin/dsh-recall.mjs <session-id> --dsh-root /srv/dsh [--service dsh.service]
 
 | 方法 | 路径 | 说明 |
 | :--- | :--- | :--- |
-| `GET` | `/healthz` | 极简存活探针（免鉴权，返回 `{ ok, version }`） |
+| `GET` / `HEAD` | `/healthz` | 极简存活探针（免鉴权，返回 `{ ok, version }`；`HEAD` 返回相同状态码与安全头且响应体为空；`/`、`/index.html`、`/assets/*` 同样支持 `HEAD`） |
 | `POST` | `/api/auth/login` | 校验令牌并写入 `aav_token` Cookie（需 `X-Archive-Viewer-CSRF: 1`） |
-| `GET` | `/api/health` | 返回版本、`sqliteFts5`（`{ ok, sqlite, fts5, error }`）、`localIndex`（`{ enabled, available, fts5Supported, indexedDocs, lastSyncAt, degradedReason, sources }`，不暴露宿主机 `dbPath`）、`sources[]`（含单源 `count`、`skippedCount` 与已脱敏 `recentErrors`，显式配置的目录即使有效会话数为 `0` 仍保留上报）及 `mcp` 状态 |
+| `GET` / `HEAD` | `/api/health` | 返回版本、`sqliteFts5`（`{ ok, sqlite, fts5, error }`）、`localIndex`（`{ enabled, available, fts5Supported, indexedDocs, lastSyncAt, degradedReason, sources }`，自愈后额外附带脱敏 `lastRecovery`，不暴露宿主机 `dbPath`）、`sources[]`（含单源 `count`、`skippedCount` 与已脱敏 `recentErrors`，`0` 会话目录同样命中 TTL 负缓存）及 `mcp` 状态（`HEAD` 保留相同鉴权与安全头且响应体为空） |
+| `GET` / `HEAD` | `/api/active-tasks` | 只读聚合声明 `capabilities.activeTasks` 的源中正在执行/排队/等待确认的任务（可选 `?source=<id>` 过滤，未知源返回 `404`；返回 `{ ok, count, activeCount, waitingCount, staleCount, polledAt, hasErrors, errors, items }`） |
 | `GET` | `/api/mcp/onboarding` | 返回脱敏后的本机可复用 MCP 候选列表与一键绑定命令模板 |
 | `GET` | `/api/docs/manual` | 读取内置离线帮助文档（支持 `?doc=guide`、`?doc=manual` 或 `?doc=readme`） |
 | `POST` | `/api/admin/reload` | 重新读取启动时指定的配置文件，热刷新数据源、本地索引与 MCP 桥接（保留当前监听 `host`/`port`，需 CSRF 头） |
 | `GET` | `/api/sources` | 返回已激活数据源列表与能力声明 |
-| `GET` | `/api/search` | 跨全部已激活数据源并行搜索（支持 `q`、`role`（仅 `user`/`assistant`，非法值返回 HTTP `400` `{ ok: false, error }`）、`regex`（非法/不安全正则返回 HTTP `400`；不支持正则的源返回 `engine: "unsupported"`）、`since`、`until`、`limit`；本地索引运行时回退会附带 `indexFallback: true` 与脱敏 `degradedReason`） |
-| `GET` | `/api/sources/:id/groups` | 获取指定数据源的分组统计 |
-| `GET` | `/api/sources/:id/sessions` | 列出或检索会话 |
-| `GET` | `/api/sources/:id/sessions/:sid` | 读取单条会话完整消息（已脱敏） |
-| `GET` | `/api/sources/:id/sessions/:sid/export.md` | 下载脱敏 Markdown 导出文件 |
+| `GET` | `/api/search` | 跨全部已激活数据源并行搜索（支持 `q`（响应 `query` 字段经 `redactText(q)` 脱敏）、`role`（仅 `user`/`assistant`）、`since` / `until`（`YYYY-MM-DD` 或 ISO 时间）、`exclude_settled` / `excludeSettled`（`1\|0\|true\|false\|yes\|no`，仅转发给声明 `capabilities.settledFilter` 的源，无该能力的源安全忽略）、`limit`（正整数）、`offset`（非负整数，默认 `0`）——非法 `role`/`since`/`until`/`limit`/`offset`/`exclude_settled` 或不安全 `regex` 一律返回 HTTP `400` `{ ok: false, error }`；单源条目附带 `truncated`、`unscannedMatches`（截断源已翻至末页时为 `true`）及可选 `totalIsLowerBound: true`；不支持正则的源返回 `engine: "unsupported"`；本地索引运行时回退附带 `indexFallback: true` 与脱敏 `degradedReason`） |
+| `GET` | `/api/sources/:id/groups` | 获取指定数据源的分组统计（支持 `?exclude_settled=1\|0\|true\|false\|yes\|no` / `excludeSettled`，非法布尔值返回 HTTP `400`；声明 `settledFilter` 的源在过滤后自动隐藏全为已结案会话的项目胶囊以保证 `sum(groups) === All`） |
+| `GET` | `/api/sources/:id/sessions` | 列出或检索单源会话（支持 `q`、`group`、`role`、`regex`、`since`、`until`、`exclude_settled` / `excludeSettled`（`1\|0\|true\|false\|yes\|no`）、`limit`（默认 `100`，上限 `500`）与 `offset`（默认 `0`）；非法 `role`/`since`/`until`/`limit`/`offset`/`exclude_settled` 返回 HTTP `400`；T3 会话输出 `settled`/`settledAt`/`lastMessageAt`，列表与标题回退按 `lastMessageAt DESC` 排序与日期过滤，消息正文命中按匹配消息时间过滤并按相关度/消息时间排序；响应含 `{ offset, limit, total, hasMore, items, truncated, unscannedMatches }`，截断时额外附带 `totalIsLowerBound: true`，底层按确定性唯一二级键排序杜绝同时间戳跨页重漏行） |
+| `GET` | `/api/sources/:id/sessions/:sid` | 读取单条会话完整消息（已脱敏；DSH v4 归档缺失 `zstd` 返回 `503`，解压超 `64 MiB` 返回 `413`，损坏流返回无宿主路径泄露的 `500`） |
+| `GET` | `/api/sources/:id/sessions/:sid/export.md` | 下载脱敏 Markdown 导出文件（不进行浏览器时区换算：仅将消息时间戳首个 `T` 分隔符替换为空格、首个 `Z` 替换为 ` UTC` 而不改变数值与显式偏移以利跨环境复现，Web SPA 则统一按浏览器本地时区渲染并在悬停时附带原始 `UTC` 对照；支持 `?frontmatter=1\|0\|true\|false\|yes\|no` / `includeFrontmatter` 与 `?timestamps=1\|0\|true\|false\|yes\|no` / `includeTimestamps`；非法布尔值返回 HTTP `400`） |
 | `POST` | `/api/sources/:id/recall` | 触发 DSH 冷会话唤醒钩子（需 CSRF 头） |
 | `GET` | `/api/fs/roots` | 获取当前允许访问的安全工作区根目录列表 |
 | `GET` | `/api/fs/tree?path=...&filter=...` | 浏览目录或递归按文件名片段过滤 |
 | `GET` | `/api/fs/file?path=...` | 安全读取单个文本/代码/Markdown/Diff 文件元信息与内容 |
 | `GET` | `/api/fs/raw?path=...` | 安全读取白名单目录内图片/SVG 原始字节（SVG 强制 `sandbox` CSP） |
-| `GET` | `/api/mcp/search` | 执行单路 MCP 检索 |
-| `GET` | `/api/mcp/compare` | 并行执行三路对比并返回 RRF 诊断矩阵 |
+| `GET` | `/api/mcp/search` | 执行单路 MCP 检索（必填 `q`；严格校验 `mode` 为 `hybrid\|semantic\|docs\|code\|workspace`、`scope` 为 `curated\|sessions\|all`、`max_results` 为 `[1, 50]` 整数并透传至底层工具，默认值 `20`；非法参数返回 HTTP `400`） |
+| `GET` | `/api/mcp/compare` | 并行执行三路对比并返回 RRF 诊断矩阵（必填 `q`；严格校验 `scope` 为 `curated\|sessions\|all`、`max_results` 为 `[1, 50]` 整数并透传至底层工具，默认值 `15`；非法参数返回 HTTP `400`） |
 | `GET` | `/api/mcp/doc` | 通过 MCP 读取远端文档（支持 `repo+path` 或 `uri`，支持回退本地 DSH 会话） |
 | `POST` | `/api/mcp/call` | 白名单只读 MCP `tools/call` 调试接口（需 CSRF 头） |
 

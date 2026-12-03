@@ -121,15 +121,27 @@ test('MCP v2.0.4 Contract: initialize.instructions, formatDisplayPath JSON unquo
   assert.equal(unquoteDisplayPath('"unterminated'), '"unterminated');
   assert.equal(unquoteDisplayPath('"two" + "tokens"'), '"two" + "tokens"');
 
-  // PEP-668 `.venv/bin/gts` auto-detection in normalizeMcpLaunchTarget
+  // PEP-668 `.venv/bin/gts` (POSIX) & `.venv/Scripts/gts.exe` (Windows) auto-detection in normalizeMcpLaunchTarget
   const fakeVenvRepo = path.join(tmp, 'gts-venv-repo');
-  fs.mkdirSync(path.join(fakeVenvRepo, 'bin'), { recursive: true });
-  fs.mkdirSync(path.join(fakeVenvRepo, '.venv', 'bin'), { recursive: true });
+  fs.mkdirSync(path.join(fakeVenvRepo, 'bin'), { recursive: true, mode: 0o755 });
   fs.writeFileSync(path.join(fakeVenvRepo, 'bin', 'mcp-server'), '#!/usr/bin/env node\n', { mode: 0o755 });
-  const fakeVenvGts = path.join(fakeVenvRepo, '.venv', 'bin', 'gts');
-  fs.writeFileSync(fakeVenvGts, '#!/usr/bin/env python3\n', { mode: 0o755 });
-  const normPosix = normalizeMcpLaunchTarget(fakeVenvRepo, [], { platform: 'linux' });
-  assert.equal(normPosix.env?.GITEA_SEARCH_CLI, fakeVenvGts);
+  if (process.platform !== 'win32') {
+    fs.mkdirSync(path.join(fakeVenvRepo, '.venv', 'bin'), { recursive: true, mode: 0o755 });
+    const fakeVenvGts = path.join(fakeVenvRepo, '.venv', 'bin', 'gts');
+    fs.writeFileSync(fakeVenvGts, '#!/usr/bin/env python3\n', { mode: 0o755 });
+    fs.chmodSync(fakeVenvRepo, 0o755);
+    fs.chmodSync(path.join(fakeVenvRepo, '.venv'), 0o755);
+    fs.chmodSync(path.join(fakeVenvRepo, '.venv', 'bin'), 0o755);
+    fs.chmodSync(fakeVenvGts, 0o755);
+    const normPosix = normalizeMcpLaunchTarget(fakeVenvRepo, [], { platform: 'linux' });
+    assert.equal(normPosix.env?.GITEA_SEARCH_CLI, fakeVenvGts);
+  } else {
+    fs.mkdirSync(path.join(fakeVenvRepo, '.venv', 'Scripts'), { recursive: true });
+    const fakeWinGts = path.join(fakeVenvRepo, '.venv', 'Scripts', 'gts.exe');
+    fs.writeFileSync(fakeWinGts, 'stub', 'utf8');
+    const normWin = normalizeMcpLaunchTarget(fakeVenvRepo, [], { homeDir: tmp, platform: 'win32' });
+    assert.equal(normWin.env?.GITEA_SEARCH_CLI, fakeWinGts);
+  }
 
   // Route C / ee8f927d0e40 D6 contract: unquoted ISO-timestamp colons, mid-path quotes+colons, and spaces
   const pathOnlyHits = parseSearchText(
