@@ -1,4 +1,3 @@
-#!/usr/bin/env node
 /**
  * setup-sim-env.mjs — Builds a realistic, isolated 8-source simulation environment
  * for Agent Archive Viewer (zero dependency on personal $HOME data).
@@ -454,7 +453,17 @@ rl.on('line', line => {
   };
 }
 
-const isMain = process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url);
+export function isDirectEntry(metaUrl, argv1 = process.argv[1]) {
+  if (!argv1) return false;
+  const canon = fs.realpathSync.native || fs.realpathSync;
+  try {
+    return canon(path.resolve(argv1)) === canon(fileURLToPath(metaUrl));
+  } catch {
+    return path.resolve(argv1) === path.resolve(fileURLToPath(metaUrl));
+  }
+}
+
+const isMain = isDirectEntry(import.meta.url);
 if (isMain) {
   const args = parseArgs(process.argv.slice(2));
   const info = createSimulationEnvironment({ targetDir: args.dir, port: args.port });

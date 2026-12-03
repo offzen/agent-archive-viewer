@@ -1,4 +1,3 @@
-#!/usr/bin/env node
 /**
  * run-functional-e2e.mjs — Automated black-box end-to-end functional QA runner.
  * Exercises real CLI subprocesses, HTTP server lifecycle, all 8 session adapters,
@@ -19,7 +18,7 @@ import path from 'node:path';
 import vm from 'node:vm';
 import zlib from 'node:zlib';
 import { fileURLToPath } from 'node:url';
-import { createSimulationEnvironment } from './setup-sim-env.mjs';
+import { createSimulationEnvironment, isDirectEntry } from './setup-sim-env.mjs';
 
 const REPO_ROOT = path.resolve(fileURLToPath(new URL('..', import.meta.url)));
 const CLI_BIN = path.join(REPO_ROOT, 'bin', 'archive-viewer.mjs');
@@ -459,7 +458,7 @@ async function main() {
   }
 }
 
-if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
+if (isDirectEntry(import.meta.url)) {
   main().catch(err => {
     console.error('[E2E FAILED]', err);
     process.exit(1);

@@ -1,4 +1,3 @@
-#!/usr/bin/env node
 /**
  * L1 Static Invariants Gate (<1s):
  * Mechanically locks cross-layer security & structural invariants so sibling drift
