@@ -32,13 +32,13 @@ flowchart LR
 
 ---
 
-### 私有 v0.3.3 审查候选回归（Unreleased）
+### v0.3.3 专项回归
 
 `npm test` 的 `test/*.test.mjs` 匹配以下候选专项；隔离环境可用 `node --test test/v033-*.test.mjs` 单独执行：
 
 | 测试文件 | 覆盖范围 |
 | :--- | :--- |
-| `test/v033-bug10.test.mjs` | HTTP 冷索引搜索的并发响应、冷/热搜及 CLI 匹配、阅读器索引截断标志和元数据校验 |
+| `test/v033-bug10.test.mjs` | HTTP 冷索引并发与取消、阅读器截断元数据、Worker 错误回传、索引热重载与源库路径保护 |
 | `test/v033-bug12-bug13.test.mjs` | T3 消息时间、Markdown 长 Frontmatter、ViewerKit 回退翻译、工作区根去重和工作树标注 |
 | `test/v033-bug14.test.mjs` | Running 的单来源过滤、空面板隐藏、全局视图和来源计数 |
 | `test/v033-bug15.test.mjs` | DSH 工作区 ID 与标签、分组及分页、冷热标记和旧过滤参数 |
