@@ -1,6 +1,6 @@
 # Agent Archive Viewer 测试流程与模拟沙箱规范（Testing & QA Guide）
 
-> 适用版本：`v0.3.2` · Node.js `>=22.16.0` · 零外部 npm 依赖 · 全流程支持离线与隔离容器/测试环境执行
+> 适用版本：`v0.3.3` · Node.js `>=22.16.0` · 零外部 npm 依赖 · 全流程支持离线与隔离容器/测试环境执行
 
 ---
 
@@ -26,11 +26,22 @@ flowchart LR
 | :--- | :--- | :--- | :--- |
 | **Gate 1：静态卫生与不变量对齐** | `npm run test:hygiene`<br>`npm run test:vendor`<br>`npm run test:docs` | • 零私钥、API Token、RFC1918 私网地址或内部域名残留（发版态加 `--require-history` 扫全量 Git 历史）<br>• `check-static-invariants.mjs` 校验前后端敏感黑名单同构、`Dockerfile` 非 root 与 `/healthz` `HEALTHCHECK` 及离线文档打包隔离、SQLite `LIKE ... ESCAPE`、前端零裸 `fetch`/内联脚本与全仓语法检查<br>• `public/vendor/*` 6 个离线前端依赖 SHA-256 严格一致<br>• `package.json`、`CHANGELOG.md`、`README.md`、`docs/USER-GUIDE.md`、`docs/MANUAL.md`、`docs/dev/*` 与 CLI 参数（含 `index` 子命令）、环境变量、全量 HTTP 路由（含 `/api/active-tasks` 与 `/api/sources/:id/*`）双向 100% 对齐且无断链 | 0 违规、0 漂移 |
 | **Gate 2：单元与安全契约测试** | `npm test` | • 8 类数据源解析、多帧 `zstd` 解码（含缺 `zstd` `503`、`>64 MiB` `413` `ENOBUFS`/`MAXBUFFER` 与损坏流 `500` 零宿主路径泄露）、DSH `session-query.sqlite` `MATCH`-first 检索<br>• 本地增量 FTS5（微批同步、WAL 截断、损坏自愈、`index` 源库保护、`trigram` + 短词中文 `LIKE` + 角色与夏令时自然日过滤下推）及 T3 活跃任务监控、`settled`/`lastMessageAt`、`scanCap + 1` 精确截断与 `unscannedMatches`、Codex 引导头剥离<br>• `MCP_ARGS_JSON`/`MCP_HEADERS_JSON`、`since`/`until` 与 `/api/mcp/*` 参数严格边界校验、`realpath` 沙箱、宽目录阻断（含 macOS `/private/etc`）、路径感知敏感文件 `403`（含 `.kube/config`、POSIX `\`/`\n` 防护与 `.env.example` 模板放行）、20 类线性时间（`<50ms` 防 ReDoS）脱敏、Host 头防 DNS 重绑定与 CSP/CSRF/Bearer/Cookie 鉴权<br>• 协议中立 `generic-search`、`gitea-search` 三路 RRF 对比与非只读工具 `403` 拦截 | 全部用例 PASS、0 失败、0 跳过 |
-| **Gate 3：模拟环境部署与黑盒 E2E** | `npm run sim:setup -- --dir <path>`<br>`npm run test:e2e` | • 启动真实子进程 HTTP 服务，完整遍历：**纯单机无 MCP 模式** → **CLI `mcp scan` / `mcp link` 握手** → **`POST /api/admin/reload` 在线热激活 MCP** → **三路对比与 JSON-RPC 调试台** → **内置离线文档（`guide`/`manual`/`readme`）** → **DSH 冷会话唤醒 `recall`** → **鉴权拦截与 Cookie 登录** → **`npm pack` 树外独立目录解包与 `docs/dev` 隔离冒烟** | 全部 E2E 断言 100% PASS |
-| **Gate 4：隔离容器 Linux CI** | `.forgejo/workflows/ci.yml` | • 在干净 Linux 容器中安装 `zstd`，执行 `npm run check:all` 并核验 `Dockerfile` 非 root 构建、`/healthz` `HEALTHCHECK` 与 `docs/dev` 隔离 | 工作流全绿 |
-| **Gate 5：跨平台矩阵 CI** | `.github/workflows/ci.yml` | • Ubuntu（`Node 22.16.0 + 24` 最低与 LTS 双基线）+ Apple Silicon macOS + Windows 三端执行 `npm run check:all`（私有预演仓库默认仅跑 `test-macos` 节省配额） | 目标平台作业全绿 |
+| **Gate 3：模拟环境部署与黑盒 E2E** | `npm run test:e2e` | 顺序：① CLI `doctor` 验证八源、FTS5 与单机模式；② 启动独立 HTTP 子进程，验证严格 CSP 与 `generic-search` 初始态；③ 八源 `/api/search`（`fts5`、`dsh-fts5`、`local-fts5`）；④ 双字中文回退、T3 附件、脱敏 Markdown 导出；⑤ 工作区读取、Diff/PNG/沙箱 SVG、敏感文件与软链接越界拦截；⑥ DSH 多帧冷会话 `recall` 与 CSRF；⑦ CLI `mcp link`、`/api/admin/reload`、三路 RRF 及写工具 `403`；⑧ 离线文档与 `docs/dev` 隔离；⑨ CLI `search`、Bearer 与 HttpOnly Cookie 鉴权；⑩ `npm pack` 树外解包验证。 | 10 阶段全部通过 |
+| **Gate 4：Forgejo Linux CI** | `.forgejo/workflows/ci.yml` | 推送至 `main` 或 PR 时在 `ubuntu-latest` 使用运行器自带的 Node.js（检查 `>=22.16.0`），按需安装 `zstd`，执行 `npm run check:all`；无 OS/Node 矩阵。另有 `.forgejo/workflows/contract-lock.yml` 用可信基线校验指向 `main` 的 PR。 | 工作流全绿 |
+| **Gate 5：GitHub 跨平台矩阵 CI** | `.github/workflows/ci.yml` | 仅在 `github.com` 运行：macOS（Node 22）在工作流触发时运行；Ubuntu（Node `22.16.0` 和 `24`）与 Windows（Node 22）仅在公开仓库或 `workflow_dispatch` / `workflow_call` 输入 `run_all_platforms: true` 时运行。各作业执行 `npm run check:all`。 | 目标平台作业全绿 |
 
 ---
+
+### 私有 v0.3.3 审查候选回归（Unreleased）
+
+`npm test` 的 `test/*.test.mjs` 匹配以下候选专项；隔离环境可用 `node --test test/v033-*.test.mjs` 单独执行：
+
+| 测试文件 | 覆盖范围 |
+| :--- | :--- |
+| `test/v033-bug10.test.mjs` | HTTP 冷索引搜索的并发响应、冷/热搜及 CLI 匹配、阅读器索引截断标志和元数据校验 |
+| `test/v033-bug12-bug13.test.mjs` | T3 消息时间、Markdown 长 Frontmatter、ViewerKit 回退翻译、工作区根去重和工作树标注 |
+| `test/v033-bug14.test.mjs` | Running 的单来源过滤、空面板隐藏、全局视图和来源计数 |
+| `test/v033-bug15.test.mjs` | DSH 工作区 ID 与标签、分组及分页、冷热标记和旧过滤参数 |
 
 ## 3. 模拟测试沙箱（Simulation Environment）使用指南
 
@@ -54,7 +65,7 @@ node bin/archive-viewer.mjs --config /tmp/aav-sim-env/archive-viewer.sim.json
 | `sources/claude/` & `sources/codex/` | Claude Code JSONL（含 `isSidechain` 过滤样本）与 Codex CLI JSONL（含 `developer` 角色过滤样本） |
 | `sources/gemini/`、`aider/`、`opencode/` | Gemini CLI JSON、Aider `.aider.chat.history.md` 与 OpenCode JSON 会话样本 |
 | `workspaces/demo-app/` | 真实可浏览的源码（`src/index.ts`）、补丁（`fix.diff`）、矢量图（`arch.svg`）、位图（`logo.png`）、敏感黑名单文件（`.env`、`settings.json`）及越界软链接（`escape-passwd.txt`） |
-| `mock-mcp/` + `fake-home/.cursor/mcp.json` | 模拟 `gitea-search-mcp` 三路混合检索服务、模拟第三方 `structuredContent` 通用检索服务，以及供 `mcp scan` 探测的客户端配置样本 |
+| `mock-mcp/` + `fake-home/.cursor/mcp.json` | 模拟 `gitea-search-mcp` 三路混合检索服务、模拟第三方 `structuredContent` 通用检索服务，以及供手工 `mcp scan` 探测的客户端配置样本（自动 E2E 不运行 `mcp scan` 或交互式 JSON-RPC 调试台） |
 | `archive-viewer.sim.json` | 默认处于**纯单机 Standalone 模式**（`mcp.command: ""`）的 `0600` 配置文件，便于直观体验 `🔌 扩展检索` 引导页与热重载切换 |
 
 ---

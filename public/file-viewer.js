@@ -53,6 +53,8 @@
     vkJumpBtn: 'Go',
     vkPrevHitTitle: 'Previous match (Shift+Enter)',
     vkNextHitTitle: 'Next match (Enter)',
+    vkCloseFindTitle: 'Close find',
+    loading: 'Loading…',
     vkBinaryTitle: '📦 Binary file preview unavailable',
     vkBinarySub: 'File size {size}. Open in your external editor or terminal above.',
     vkToc: 'Contents',
@@ -1175,7 +1177,7 @@
           <button type="button" class="vk-btn" id="vkFindNext" title="${esc(vt('vkNextHitTitle'))}" aria-label="${esc(vt('vkNextHitTitle'))}">↓</button>
           ${isCodeView ? `<input id="vkJumpLineInp" type="number" min="1" max="${fileData.lineCount || 999999}" aria-label="${esc(vt('vkJumpLinePlaceholder'))}" placeholder="${esc(vt('vkJumpLinePlaceholder'))}" style="width:104px" />
                           <button type="button" class="vk-btn" id="vkJumpLineBtn">${esc(vt('vkJumpBtn'))}</button>` : ''}
-          <button type="button" class="vk-btn" id="vkFindClose" aria-label="Close find">✕</button>
+          <button type="button" class="vk-btn" id="vkFindClose" title="${esc(vt('vkCloseFindTitle'))}" aria-label="${esc(vt('vkCloseFindTitle'))}">✕</button>
         </div>
       `;
 

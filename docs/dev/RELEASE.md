@@ -11,7 +11,7 @@
 | **内置离线阅读文档** | `README.md`、`docs/USER-GUIDE.md`、`docs/MANUAL.md` | **是** | **是** | **是**（`readme` / `guide` / `manual`） |
 | **随包许可证与变更记录** | `CHANGELOG.md`、`THIRD_PARTY_NOTICES.md`、`LICENSE` | **是** | **是** | 否 |
 | **社区治理门面** | `SECURITY.md`、`CONTRIBUTING.md` | 否 | 否 | 否 |
-| **维护者工程文档** | `docs/dev/TESTING.md`、`docs/dev/RELEASE.md` | **否**（`package.json#files` 仅匹配 `docs/*.md`） | **否**（`Dockerfile` 仅显式拷贝两份用户手册且 `.dockerignore` 排除 `docs/dev`） | **否**（固定白名单拒绝暴露） |
+| **维护者工程文档** | `docs/dev/*.md`（含 `TESTING.md`、`RELEASE.md`、`BACKLOG.md`、`GOVERNANCE-LEDGER.md`） | **否**（`package.json#files` 仅匹配 `docs/*.md`） | **否**（`Dockerfile` 仅显式拷贝两份用户手册且 `.dockerignore` 排除 `docs/dev`） | **否**（固定白名单拒绝暴露） |
 
 ---
 

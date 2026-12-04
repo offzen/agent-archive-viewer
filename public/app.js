@@ -537,6 +537,7 @@
     if ($('lblHideSettled')) $('lblHideSettled').textContent = t('hideSettled');
     if (!isHelp && state.lastSession) {
       setViewerSettledBadge(Boolean(state.lastSession.settled), state.lastSession.settledAt || '');
+      setViewerIndexTruncatedBadge(Boolean(state.lastSession.indexTruncated));
     }
     $('btnSearch').textContent = t('search');
     $('btnReset').textContent = t('reset');
@@ -669,6 +670,18 @@
     }
   }
 
+  function setViewerIndexTruncatedBadge(truncated) {
+    const badge = $('vIndexTruncatedBadge');
+    if (!badge) return;
+    badge.classList.toggle('vk-hidden', !truncated);
+    if (truncated) {
+      badge.textContent = t('indexTruncatedBadge');
+      badge.title = t('indexTruncatedTitle');
+    } else {
+      badge.title = '';
+    }
+  }
+
   function loadActivePanelPref() {
     try {
       if (typeof sessionStorage !== 'undefined') {
@@ -766,6 +779,19 @@
     }
   }
 
+  function getVisibleActiveTasks() {
+    if (
+      !state.activeSource ||
+      state.activeSource === '__all__' ||
+      state.activeSource === '__starred__' ||
+      state.activeSource === '__addon__' ||
+      state.activeSource === '__mcp__'
+    ) {
+      return state.activeTasks;
+    }
+    return state.activeTasks.filter(task => task.source === state.activeSource);
+  }
+
   function renderActiveTasksPanel() {
     const panel = $('activeTasksPanel');
     const listEl = $('activeTasksList');
@@ -773,7 +799,8 @@
     const toggleBtn = $('activeTasksToggle');
     if (!panel || !listEl) return;
 
-    if (!state.activeTasks.length) {
+    const visibleTasks = getVisibleActiveTasks();
+    if (!visibleTasks.length) {
       panel.classList.add('vk-hidden');
       listEl.innerHTML = '';
       if (titleEl) titleEl.textContent = t('activeTasksTitle', { n: 0 });
@@ -783,13 +810,13 @@
 
     panel.classList.remove('vk-hidden');
     panel.classList.toggle('collapsed', Boolean(state.activePanelCollapsed));
-    if (titleEl) titleEl.textContent = t('activeTasksTitle', { n: state.activeTasks.length });
+    if (titleEl) titleEl.textContent = t('activeTasksTitle', { n: visibleTasks.length });
     if (toggleBtn) {
       toggleBtn.textContent = state.activePanelCollapsed ? '▾' : '▴';
       toggleBtn.setAttribute('aria-expanded', state.activePanelCollapsed ? 'false' : 'true');
     }
 
-    listEl.innerHTML = state.activeTasks.map(task => {
+    listEl.innerHTML = visibleTasks.map(task => {
       const isSelected = state.selectedId === task.id && (!state.selectedSource || state.selectedSource === task.source);
       const started = task.startedAt || task.requestedAt || '';
       const prefix = task.isSubagent ? `${t('activeSubagentPrefix')} · ` : '';
@@ -1124,6 +1151,7 @@
     state.group = '';
     resetSingleSourcePagination();
     renderSourceBar();
+    renderActiveTasksPanel();
     syncToolbarControls();
     const keepHelpDoc = srcId === '__addon__' ? null : (state.viewingHelp || null);
     if (srcId === '__addon__' || srcId === '__mcp__') {
@@ -1267,6 +1295,7 @@
     setOutlineVisible(false);
     setInFindVisible(false);
     setViewerSettledBadge(false);
+    setViewerIndexTruncatedBadge(false);
     $('viewerHead').classList.remove('vk-hidden');
     $('vTitle').textContent = t('addonTitle');
     $('vSub').textContent = t('addonSub');
@@ -1990,6 +2019,7 @@
     setHelpModeUI(normalizedKey);
     updateStarButton();
     setViewerSettledBadge(false);
+    setViewerIndexTruncatedBadge(false);
     global.ViewerKit.syncUrlParams({ doc: normalizedKey, session: null, sessionSource: null });
     $('viewerHead').classList.remove('vk-hidden');
     const defaultFiles = { guide: 'docs/USER-GUIDE.md', manual: 'docs/MANUAL.md', readme: 'README.md' };
@@ -2162,6 +2192,7 @@
     $('viewerHead').classList.remove('vk-hidden');
     $('vTitle').textContent = d.title;
     setViewerSettledBadge(Boolean(d.settled), d.settledAt || '');
+    setViewerIndexTruncatedBadge(Boolean(d.indexTruncated));
     const sessionRangeTxt = fmtBrowserTimeRange(d.createdAt, d.updatedAt);
     const sessionRangeTips = [fmtBrowserTimeTitle(d.createdAt), fmtBrowserTimeTitle(d.updatedAt)].filter(Boolean);
     $('vSub').textContent = [
@@ -2241,8 +2272,12 @@
         highlightQuery: state.q,
         isRegex: state.regex,
       });
-      const msgTs = fmtBrowserTime(m.createdAt || '', { seconds: true });
-      const msgTsTip = fmtBrowserTimeTitle(m.createdAt || '');
+      const hasValidUpdatedAt = m.updatedAt && !Number.isNaN(Date.parse(m.updatedAt));
+      const rawMsgTs = hasValidUpdatedAt ? m.updatedAt : m.createdAt || '';
+      const msgTs = fmtBrowserTime(rawMsgTs, { seconds: true });
+      const msgStartTip = m.createdAt && m.createdAt !== rawMsgTs ? fmtBrowserTimeTitle(m.createdAt) : '';
+      const msgEndTip = fmtBrowserTimeTitle(rawMsgTs);
+      const msgTsTip = msgStartTip && msgEndTip ? `${msgStartTip} ~ ${msgEndTip}` : msgEndTip;
       return `
         <article class="msg vk-readable-center ${m.role === 'user' ? 'user' : 'assistant'}" data-msg-idx="${idx}">
           <div class="msg-head">
@@ -2528,6 +2563,7 @@
     updateStarButton();
     setOutlineVisible(false);
     setViewerSettledBadge(false);
+    setViewerIndexTruncatedBadge(false);
     $('viewerHead').classList.remove('vk-hidden');
     $('vTitle').textContent = hit.title || hit.path;
     $('vSub').textContent = `[${hit.repo}] ${hit.path}`;
@@ -2591,6 +2627,7 @@
       updateStarButton();
       setOutlineVisible(false);
       setViewerSettledBadge(false);
+    setViewerIndexTruncatedBadge(false);
       $('viewerHead').classList.remove('vk-hidden');
       $('btnBrowseWs').classList.add('vk-hidden');
       $('btnRecall').classList.add('vk-hidden');
@@ -2640,6 +2677,7 @@
     updateStarButton();
     setOutlineVisible(false);
     setViewerSettledBadge(false);
+    setViewerIndexTruncatedBadge(false);
     $('viewerHead').classList.remove('vk-hidden');
     $('btnBrowseWs').classList.add('vk-hidden');
     $('btnRecall').classList.add('vk-hidden');

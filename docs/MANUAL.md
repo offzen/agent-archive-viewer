@@ -1,6 +1,6 @@
 # Agent Archive Viewer 配置与技术参考手册（Configuration & Reference Manual）
 
-> 适用版本：`v0.3.2`（Node.js `>=22.16.0`，零外部 npm 运行时依赖）
+> 适用版本：`v0.3.3`（Node.js `>=22.16.0`，零外部 npm 运行时依赖）
 > 新手 3 分钟安装启动、SSH 端口转发、Web 界面全功能导览、快捷键与排障 FAQ 请先阅读 **[用户操作手册（USER-GUIDE.md）](USER-GUIDE.md)**。
 
 ---
@@ -11,7 +11,7 @@
 
 核心设计遵循五项原则：
 
-1. **单运行时、本地检索自闭环**：完全基于 Node.js `>=22.16` 原生内置能力（无实验标记且内置 FTS5 的 `node:sqlite`、`node:http`、`node:crypto`、`node:test`），不安装任何外部 MCP 服务即可对全部 8 类本地数据源执行毫秒级全文检索，常驻内存通常低于 `45 MiB`。
+1. **单运行时、本地检索自闭环**：完全基于 Node.js `>=22.16` 原生内置能力（无实验标记且内置 FTS5 的 `node:sqlite`、`node:http`、`node:crypto`、`node:test`），T3 和 DSH 使用各自的原生索引；六个文件源（Markdown、Claude、Codex、Gemini、Aider、OpenCode）使用派生 FTS5 缓存，缓存不可用时回退到直接文件扫描。本地检索无需外部 MCP 服务。
 2. **100% 离线前端**：前端不引入构建工具链，所有第三方渲染库（`marked`、`DOMPurify`、`highlight.js`、`mermaid`）均离线打包在 `public/vendor/` 并提供 SHA-256 校验（`npm run test:vendor`），零外网 CDN 请求。
 3. **默认只读、显式扩展动作**：所有会话读取与文件浏览均为严格只读（源 SQLite 强制 `readOnly: true` + `PRAGMA query_only = ON`；本地派生缓存库仅存储脱敏文本且权限强制 `0600`）。唯一会触发外部状态的动作是可选的 DSH 冷会话唤醒钩子（`sources.dsh.recallCmd`）。
 4. **公私彻底解耦与插件中立**：仓库代码不硬编码任何个人路径、内网 IP 或特定私有仓库名；外部 MCP 作为可选高阶插件按需挂载，支持宿主机原生 `stdio`（与 Claude / Cursor / Codex 共用同一份索引）及 Streamable HTTP/SSE。
@@ -268,6 +268,15 @@ node bin/dsh-recall.mjs <session-id> --dsh-root /srv/dsh [--service dsh.service]
 
 ---
 
+### 4.1 v0.3.3 变更
+
+- **Running 面板**：Web 端只为选中的实际数据源显示匹配任务，零匹配则隐藏。All Sources、Starred、Add-on 与 MCP 页仍显示全局面板；轮询和来源徽章计数不变。
+- **DSH 分组与过滤**：`/api/sources/:id/groups` 返回工作区分组；列表和搜索按规范工作区 ID（`groupId`）过滤，不按显示标签过滤。标签脱敏，缺少 `cwd` 时使用不透明的兜底标签。条目保留 `HOT` / `COLD` 徽章，旧的 `group=hot|cold` 继续按存储层过滤。
+- **文件源 HTTP 搜索**：默认 HTTP 服务将 `/api/search` 和 `/api/sources/:id/sessions` 中符合条件的非空文件源查询交给两个可复用工作线程，涵盖目录扫描、索引同步及回退扫描；最多等待 64 项，从入队到响应的单项超时为 30 秒，客户端断开会取消对应作业。CLI 和进程内 `searchSessions` 仍同步。
+- **`indexTruncated`**：文件源详情按当前文件元数据校验索引标志，匹配后阅读器显示索引截断徽章。索引字段上限是脱敏后的 524,288 个 UTF-16 码元/字段；该标志不截短详情正文，也不等同于搜索集合的 `truncated`。
+- **`workspaceRoots`**：按规范路径去重，显式配置优先；跳过缺失目录，省略严格包含任一显式根的自动发现上级目录，识别到的自动发现工作树标注 `(worktree)`。
+- **解析与展示**：Markdown 摘要的扩展 Frontmatter 探测上限为 65,536 字节；T3 阅读器消息头优先显示有效的 `updatedAt`，否则使用 `createdAt`。
+
 ## 5. 可选高阶插件（MCP Search Add-on）接入与协议中立适配
 
 ### 5.1 为什么推荐宿主机原生 `stdio` 接入（而非 Docker Compose）？
@@ -349,5 +358,5 @@ node bin/dsh-recall.mjs <session-id> --dsh-root /srv/dsh [--service dsh.service]
 ## 7. 安全模型与实现边界
 
 1. **网络与浏览器防护**：默认回环 `127.0.0.1`；非回环强制 `--auth-token`（`timingSafeEqual` 校验，HTTPS/反向代理下自动附加 `Secure` Cookie 属性）；全局严格 CSP（`script-src 'self'`）、`POST` CSRF 头校验，以及外部 IDE 深链 URI 协议白名单与 POSIX Shell 单引号转义。
-2. **文件沙箱与全链路脱敏**：每次访问先执行 `fs.realpathSync` 校验根边界；`BROAD_ROOTS` 拒绝 `/`、`/root`、`/home`、`/Users`、`$HOME` 等宽目录；前后端同步实施路径感知敏感文件拦截（覆盖 `.env*` 但放行 `.env.example` / `*.sample` 安全模板，拦截 `*.key`、`*.pem`、`*.tfvars`、`*.local.json`、`.mcp.json`、`claude_desktop_config.json`、`.kube/config`、`.aws/credentials`、`.docker/config.json`、`.ssh/config`、`service-account*.json`、`auth.json`、`credentials.json`、`settings.json`、`statev2.sqlite`、`.npmrc`、`.git-credentials` 及含 POSIX `\` / `\n` 的变体文件名）强制返回 `403`；所有会话正文、会话标题、Markdown 导出 Frontmatter、工作区文本读取、本地派生索引以及 MCP 检索/文档/调试返回文本均经过线性时间统一脱敏（支持带引号及内部 `\"` 转义的 JSON/YAML 键值脱敏，同时保留 40 位 Git SHA 与数值型 Token 计数不误伤）。
+2. **文件沙箱与全链路脱敏**：每次访问先执行 `fs.realpathSync` 校验根边界；宽目录守卫（`getBroadRoots()` / `isBroadRoot()`）默认拒绝 `/`、`/root`、`/home`、`/Users`、`$HOME` 等宽目录；前后端同步实施路径感知敏感文件拦截（覆盖 `.env*` 但放行 `.env.example` / `*.sample` 安全模板，拦截 `*.key`、`*.pem`、`*.tfvars`、`*.local.json`、`.mcp.json`、`claude_desktop_config.json`、`.kube/config`、`.aws/credentials`、`.docker/config.json`、`.ssh/config`、`service-account*.json`、`auth.json`、`credentials.json`、`settings.json`、`statev2.sqlite`、`.npmrc`、`.git-credentials` 及含 POSIX `\` / `\n` 的变体文件名）强制返回 `403`；所有会话正文、会话标题、Markdown 导出 Frontmatter、工作区文本读取、本地派生索引以及 MCP 检索/文档/调试返回文本均经过线性时间统一脱敏（支持带引号及内部 `\"` 转义的 JSON/YAML 键值脱敏，同时保留 40 位 Git SHA 与数值型 Token 计数不误伤）。
 3. **DSH 冷归档边界说明**：本地 DSH 检索优先查询 `state/.dsh/session-query.sqlite`（覆盖活跃热会话全文）与 `cold-catalog.sqlite` 摘要，仍不会在单次请求中实时解压上千个冷归档 `.v4.jsonl.zstd`；如需跨全量历史冷归档与多 Git 仓库做中文分词或语义召回，请通过 `🔌 扩展检索` 挂载 `gitea-search-mcp`。

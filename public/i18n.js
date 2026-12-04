@@ -201,6 +201,8 @@
       statusTruncated: ' · 已达扫描上限（结果可能不完整）',
       scanCapFooterNote: '⚠ 已达单次扫描上限（已展示全部 {shown} 条已扫描命中）；更早或未扫描的记录未列出，请补充关键词或缩小时间/分组/角色范围。',
       scanCapZeroNote: '⚠ 已达单次扫描上限，但已扫描窗口内无可见匹配；请缩小时间/分组范围或使用更具体的关键词。',
+      indexTruncatedBadge: '索引已截断（每字段上限：524,288 个 UTF-16 码元）',
+      indexTruncatedTitle: '脱敏后，本地 FTS5 对每个字段最多索引 524,288 个 UTF-16 码元。此会话有字段超过上限；阅读器内容不会被截断，搜索仍可补扫全文。',
       // ViewerKit keys
       vkCustomPreset: '自定义模板',
       vkMermaidLoading: '渲染 Mermaid 图表中…',
@@ -235,6 +237,7 @@
       vkJumpBtn: '跳转',
       vkPrevHitTitle: '上一个 (Shift+Enter)',
       vkNextHitTitle: '下一个 (Enter)',
+      vkCloseFindTitle: '关闭查找',
       vkBinaryTitle: '📦 二进制文件暂不直接预览',
       vkBinarySub: '文件大小 {size}，可使用上方外部编辑器或本地终端查看。',
       vkToc: '目录',
@@ -464,6 +467,8 @@
       statusTruncated: ' · scan limit reached (results may be incomplete)',
       scanCapFooterNote: '⚠ Scan cap reached (showing all {shown} scanned matches); additional unscanned matches may exist — narrow your query, date range, group, or role filter.',
       scanCapZeroNote: '⚠ Scan cap reached with zero visible matches inside the scanned window; narrow your date/group filter or use a more specific query.',
+      indexTruncatedBadge: 'Index truncated (524,288 UTF-16 code units per field)',
+      indexTruncatedTitle: 'After redaction, the local FTS5 index stores up to 524,288 UTF-16 code units per field. A field in this session exceeded that limit. Reader content is not truncated, and search can still scan the full session.',
       // ViewerKit keys
       vkCustomPreset: 'Custom URI Template',
       vkMermaidLoading: 'Rendering Mermaid diagram…',
@@ -498,6 +503,7 @@
       vkJumpBtn: 'Go',
       vkPrevHitTitle: 'Previous match (Shift+Enter)',
       vkNextHitTitle: 'Next match (Enter)',
+      vkCloseFindTitle: 'Close find',
       vkBinaryTitle: '📦 Binary file preview unavailable',
       vkBinarySub: 'File size {size}. Open in your external editor or terminal above.',
       vkToc: 'Contents',

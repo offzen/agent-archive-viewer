@@ -2,7 +2,7 @@
 
 [![License](https://img.shields.io/badge/License-Apache--2.0-C21325)](LICENSE)
 [![CI](https://github.com/offzen/agent-archive-viewer/actions/workflows/ci.yml/badge.svg)](https://github.com/offzen/agent-archive-viewer/actions/workflows/ci.yml)
-[![Version](https://img.shields.io/badge/Version-v0.3.2-blue)](CHANGELOG.md)
+[![Version](https://img.shields.io/badge/Version-v0.3.3-blue)](CHANGELOG.md)
 [![Node](https://img.shields.io/badge/Node-%3E%3D22.16.0-success)](package.json)
 [![Dependencies](https://img.shields.io/badge/Dependencies-0-brightgreen)](package.json)
 
@@ -10,11 +10,11 @@ Zero-dependency, local-first Web workbench and CLI for browsing and full-text se
 
 ## Key Features
 
-- **Zero npm Runtime Dependencies**: Pure Node.js `>=22.16.0` ESM (unflagged built-in `node:sqlite` with FTS5, `node:http`, `node:test`), `<45 MiB` RAM, 100% offline front-end assets (GFM, syntax highlighting `highlight.js 11.12.0`, `DOMPurify 3.5.0`, lazy Mermaid `11.4.1`).
+- **Zero npm Runtime Dependencies**: Pure Node.js `>=22.16.0` ESM (unflagged built-in `node:sqlite` with FTS5, `node:http`, `node:test`), 100% offline front-end assets (GFM, syntax highlighting `highlight.js 11.12.0`, `DOMPurify 3.5.0`, lazy Mermaid `11.4.1`).
 - **Self-Contained Multi-Source Session Adapters & Built-in SQLite FTS5**:
   - **T3 Code** (`statev2.sqlite` read-only with FTS5 trigram + CJK/regex fallback, live `⚡ Active Tasks` monitor & in-flight run banner, `SETTLED` badge & `Hide settled` filter, `lastMessageAt` conversational ordering, exact `scanCap + 1` truncation detection, `t3-context://` attachment resolution, `t3-thread://` cross-thread navigation).
   - **DeepSeek Harness (DSH)** (hot + cold `.v4.jsonl.zstd` multi-frame decoding via `zstd -dc` with structured missing-`zstd` `503` & `>64 MiB` `413` guards, read-only `session-query.sqlite` FTS5 full-text search, optional `cold-catalog.sqlite`, and standalone `bin/dsh-recall.mjs`).
-  - **Markdown, Claude Code, Codex CLI, Gemini CLI, Aider & OpenCode** (read-only local transcript adapters backed by a micro-batched incremental SQLite FTS5 `trigram` local cache `~/.cache/agent-archive-viewer/search-index.sqlite` with automatic corrupt-cache self-healing, Codex bootstrap header stripping, and `archive-viewer index` CLI maintenance).
+  - **Markdown, Claude Code, Codex CLI, Gemini CLI, Aider & OpenCode** (read-only local transcript adapters backed by a micro-batched incremental SQLite FTS5 `trigram` local cache `~/.cache/agent-archive-viewer/search-index.sqlite` with automatic corrupt-cache self-healing and direct scan fallback when the cache is unavailable, Codex bootstrap header stripping, and `archive-viewer index` CLI maintenance).
   - **Cross-Source Search, Pagination, Date-Range Filters & Local Bookmarks** (`🌐 All Sources` unified search, server-side `limit`/`offset` pagination, browser-local timestamp rendering with UTC hover tooltips, DST-safe `Today / 7d / 30d / Custom` browser-timezone date filters, browser-persisted `⭐ Starred` bookmarks, session outline, in-session find, and redacted Markdown export with frontmatter/timestamp toggles).
 - **Split Workspace Markdown, Code, Diff & Image Viewer (`ViewerKit`)**:
   - Clickable `file://`, absolute, and relative `.md`/code links inside transcripts and documents;
@@ -22,6 +22,14 @@ Zero-dependency, local-first Web workbench and CLI for browsing and full-text se
 - **Security by Default**:
   - Loopback-only (`127.0.0.1`) by default; non-loopback binds (including Docker `HOST=0.0.0.0`) require `--auth-token` / `ARCHIVE_VIEWER_TOKEN` (`timingSafeEqual` + `HttpOnly; SameSite=Strict` cookies with automatic `Secure` over HTTPS);
   - Strict `Content-Security-Policy` (`script-src 'self'`), Host-header DNS rebinding guard on loopback, CSRF/Origin guard on `POST`, `realpath` root sandbox, broad-root guard (never exposes `/` or `$HOME`), synchronized client/server path-aware sensitive denylist (blocks `*.local.json`, `.mcp.json`, `claude_desktop_config.json`, `.kube/config`, `.aws/credentials`, `.docker/config.json`, `.ssh/*`, `service-account*.json`, `.env*`, `.npmrc`, `.git-credentials`, `*.tfvars`, shell histories, and SSH/TLS keys; allows safe `.env.example` / `*.sample` templates), and unified linear-time secret redaction across transcripts, titles, JSON/YAML configs, Markdown exports, and MCP tool responses.
+
+## Changes in v0.3.3
+
+- The Running panel shows tasks for the selected real source and hides when none match. All Sources, Starred, Add-on, and MCP keep the global panel. Polling and source badge counts are unchanged.
+- DSH groups sessions by workspace rather than storage tier. Sessions keep `HOT`/`COLD` badges; legacy `group=hot|cold` filters still work. A missing `cwd` gets an opaque workspace label.
+- Eligible nonempty HTTP searches of file-backed sources run on two reusable workers, with up to 64 waiting jobs, a per-job deadline, and client-disconnect cancellation. The reader's `indexTruncated` badge means an index field was capped at 524,288 UTF-16 code units after redaction; it does not shorten the reader content.
+- The workspace picker prefers explicit `workspaceRoots`, deduplicates canonical paths, omits auto-discovered strict ancestors of explicit roots, and marks recognized auto-discovered worktrees with `(worktree)`.
+- Markdown summaries can probe up to 65,536 bytes for extended frontmatter. T3 message headers prefer a valid `updatedAt`, falling back to `createdAt`.
 
 ## Quick Start (Standalone Core)
 
@@ -59,7 +67,7 @@ docker run --rm -p 127.0.0.1:3080:3080 -e ARCHIVE_VIEWER_TOKEN="replace-with-str
 
 | Capability | Core Standalone | Core + `gitea-search-mcp` Add-on |
 | :--- | :---: | :---: |
-| Local T3 / DSH / Claude / Codex / Gemini / Aider / OpenCode / Markdown full-text search | ✅ Built-in (`node:sqlite` FTS5) | ✅ |
+| Local T3 / DSH / Claude / Codex / Gemini / Aider / OpenCode / Markdown full-text search | ✅ Built-in (native T3/DSH indexes; derived FTS5 cache and direct scan fallback for file-backed sources) | ✅ |
 | Split workspace code / Markdown / Diff / Image reader & IDE deep links | ✅ Built-in | ✅ |
 | Multi-repo Git / Forgejo bare-mirror `git grep` across all branches | — | ✅ |
 | Chinese `Jieba` + SQLite FTS5 & Cold Session Archive repository search | — | ✅ |

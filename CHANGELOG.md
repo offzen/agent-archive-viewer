@@ -2,6 +2,16 @@
 
 All notable changes to `agent-archive-viewer` are documented in this file.
 
+## [0.3.3] - 2026-12-05
+
+### Fixed
+
+- Run eligible file-backed HTTP searches in a bounded worker pool and cancel searches when clients disconnect. The reader shows when an indexed field was capped while keeping the full transcript available.
+- Group DSH sessions by workspace while keeping storage badges and legacy tier filters.
+- Scope Running tasks to the selected source and keep the global panel on aggregate and integration views.
+- Prefer explicitly configured workspace roots and deduplicate resolved paths.
+- Show T3 message completion timestamps when available and recognize extended Markdown frontmatter.
+
 ## [0.3.2] - 2026-12-03
 
 Feature, stabilization, and security-hardening release adding session pagination, `archive-viewer index` cache maintenance & self-healing, live T3 active-task observability, `SETTLED` session filtering, Codex CLI bootstrap header stripping, DST-safe browser-local timestamp rendering, and hardened adapter/query/deployment guards.

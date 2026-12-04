@@ -1,6 +1,6 @@
 # Agent Archive Viewer 用户操作手册（零门槛快速上手与界面导览）
 
-> 适用版本：`v0.3.2` · 运行环境：Node.js `>=22.16.0`（零外部 npm 依赖，100% 离线前端）
+> 适用版本：`v0.3.3` · 运行环境：Node.js `>=22.16.0`（零外部 npm 依赖，100% 离线前端）
 > 完整 CLI 参数、环境变量、JSON 配置键与 HTTP API 字典请查阅 **[配置与技术参考手册（MANUAL.md）](MANUAL.md)**。
 
 ---
@@ -10,7 +10,7 @@
 在日常使用多个 AI 编程助手（**T3 Code、Claude Code、Codex CLI、Gemini CLI、Aider、OpenCode、DeepSeek Harness (DSH)** 以及本地 **Markdown 复盘笔记**）时，历史排障对话、命令回执与关联代码往往散落在不同目录和 SQLite/JSONL/Zstandard 格式中，难以跨工具回溯。
 
 **Agent Archive Viewer** 提供一个**只读、本地优先、零运行时依赖**的 Web 工作台：
-- **开箱即用全文检索**：直接利用 Node.js `>=22.16` 内置 `node:sqlite` FTS5，对本地全部 **8 类会话源**建立毫秒级增量全文缓存（`~/.cache/agent-archive-viewer/search-index.sqlite`），无需安装任何外部数据库或向量服务。
+- **开箱即用全文检索**：T3 和 DSH 只读查询各自的原生索引；Markdown、Claude、Codex、Gemini、Aider 和 OpenCode 使用派生的增量 SQLite FTS5 缓存（`~/.cache/agent-archive-viewer/search-index.sqlite`），缓存不可用时回退到直接文件扫描。无需安装外部数据库或向量服务。
 - **左看对话、右读源码**：点击对话中提到的任意 `file://`、绝对路径或相对路径文件（支持 `:行号` 定位），右侧自动分屏展开语法高亮源码、Markdown（含 Mermaid 流程图）、`.diff`/`.patch` 补丁或图片/SVG，并支持一键在 VS Code / Cursor（含 Remote-SSH）中打开。
 - **全链路只读与自动脱敏**：所有源数据库以 `readOnly` + `PRAGMA query_only = ON` 打开；会话展示、工作区预览与 Markdown 导出均自动经过 20 类密钥脱敏，敏感配置文件（如 `.env`、`*.local.json`、私钥）前后端同步拦截。
 - **可选跨仓库检索插件（Optional Add-on）**：当你需要跨多个 Git / Forgejo 裸镜像做全分支 `git grep`、中文 `jieba` 分词或三路混合检索对比时，可按需一键挂载 [`gitea-search-mcp`](https://github.com/offzen/gitea-search-mcp) 或任意只读检索 MCP。
@@ -154,6 +154,14 @@ flowchart TB
 
 ---
 
+### 2.4 v0.3.3 变更
+
+- **Running 面板**：选中实际数据源时只看该来源的任务，无匹配则隐藏；全部来源、收藏、扩展检索和 MCP 页仍显示全局面板。轮询和来源徽章计数不变。
+- **DSH 工作区分组**：按工作区查看会话，条目仍带 `HOT` / `COLD` 徽章。缺少 `cwd` 时显示不透明的工作区标签；旧的 `group=hot|cold` 查询参数仍兼容。
+- **文件源搜索与阅读**：符合条件的非空 HTTP 搜索由两个工作线程处理，最多排队 64 项，每项有超时，客户端断开即取消对应作业。若阅读器显示索引截断徽章（`indexTruncated`），表示脱敏后某个索引字段被限制在 524,288 个 UTF-16 码元；阅读正文不会因此截断。
+- **工作区根目录**：优先使用显式的 `workspaceRoots`，按规范路径去重，省略自动发现且严格包含显式根的上级目录；识别到的自动发现工作树标注 `(worktree)`。
+- **摘要和消息时间**：Markdown 摘要最多探测 65,536 字节以读取较长的 Frontmatter；T3 消息头优先显示有效的 `updatedAt`，否则使用 `createdAt`。
+
 ## 3. 键盘快捷键速查表
 
 在页面任意非输入焦点处按 **`?`** 可随时呼出快捷键面板：
@@ -225,7 +233,7 @@ node bin/archive-viewer.mjs mcp link ~/gitea-search-mcp \
 
 - **`🔎 MCP 检索`**：支持在 `Hybrid（混合）`、`Semantic（语义）`、`Lexical（FTS5 词法）`、`Code（全分支代码）` 模式及 `Curated / Sessions / All` 范围间切换检索；点击命中结果直接在主阅读区或分屏抽屉打开远端切片文档。
 - **`⚖️ 三路对比`**：针对同一查询词并行发起词法、语义向量与 RRF 混合检索，生成并排排名矩阵，自动高亮标注 `lexical_rescue`（精确专有名词被词法救回）与 `semantic_rescue`（同义表述被向量救回）。
-- **`🔬 MCP 调试台`**：在浏览器内直接检视已协商的只读工具 Schema、手工构造 JSON 参数发起 `tools/call` 并查看原始 JSON-RPC 请求/响应负载与毫秒级耗时（任何包含写/改/删/同步语义的工具如 `sync_mirror` 均被服务端白名单强制拦截返回 `403`）。
+- **`🔬 MCP 调试台`**：在浏览器内直接检视已协商的只读工具 Schema、手工构造 JSON 参数发起 `tools/call` 并查看原始 JSON-RPC 请求/响应负载与请求耗时（任何包含写/改/删/同步语义的工具如 `sync_mirror` 均被服务端白名单强制拦截返回 `403`）。
 
 ---
 
@@ -234,7 +242,7 @@ node bin/archive-viewer.mjs mcp link ~/gitea-search-mcp \
 1. **为什么在工作区文件树里点击 `.env`、`*.local.json`、`settings.json`、`id_rsa` 或 `.kube/config` 会提示被拒绝（`403`）？**
    这是刻意设计的双端同构安全黑名单：为防止在投屏、截图或局域网共享时意外点开私钥与生产凭据文件，敏感路径在前端置灰且在后端强制返回 `403`；而安全的配置模板（如 `.env.example`、`config.yaml.sample`）完全正常放行。
 2. **为什么我传了 `--root ~` 或 `--root /` 却没有出现在工作区根目录列表中？**
-   内置宽目录守卫（`BROAD_ROOTS`）拒绝直接挂载系统根 `/`、整个家目录 `$HOME`、`/etc`、`/var` 等过宽目录以防止越界遍历。请传入具体的项目父目录（例如 `--root ~/projects` 或 `--root ~/work/my-repo`）。
+   内置宽目录守卫（`getBroadRoots()` / `isBroadRoot()`）拒绝直接挂载系统根 `/`、整个家目录 `$HOME`、`/etc`、`/var` 等过宽目录以防止越界遍历。请传入具体的项目父目录（例如 `--root ~/projects` 或 `--root ~/work/my-repo`）。
 3. **对话正文或导出的 Markdown 里出现了 `[REDACTED:...]`，我的原始会话文件被修改了吗？**
    **绝对没有**。所有数据源均以严格只读方式读取，脱敏仅发生在服务端内存输出与本地派生缓存中，原始 SQLite / JSONL / Markdown 文件保持 100% 原样不动。
 4. **修改了 `archive-viewer.local.json` 或新绑定了 MCP 插件后，需要去终端重启进程吗？**

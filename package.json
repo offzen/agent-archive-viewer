@@ -1,6 +1,6 @@
 {
   "name": "agent-archive-viewer",
-  "version": "0.3.2",
+  "version": "0.3.3",
   "type": "module",
   "description": "Zero-dependency local-first Web workbench for AI coding agent session archives (T3 Code, DSH, Claude Code, Codex CLI, Gemini CLI, Aider, OpenCode, Markdown) with built-in SQLite FTS5 indexing, split workspace code/MD/image/diff viewing, and optional MCP hybrid search add-on.",
   "license": "Apache-2.0",
