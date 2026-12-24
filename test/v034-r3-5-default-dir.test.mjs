@@ -56,8 +56,10 @@ const mode = p => fs.statSync(p).mode & 0o777;
 
 linuxIndexTest('R3.5.1: a too-open default cache directory owned by the user is tightened to 0700', async t => {
   const home = tmpDir(t, 'aav-r3-5-1-');
-  const cacheDir = path.join(home, '.cache', 'agent-archive-viewer');
-  fs.mkdirSync(cacheDir, { recursive: true });
+  const dotCache = path.join(home, '.cache');
+  const cacheDir = path.join(dotCache, 'agent-archive-viewer');
+  fs.mkdirSync(dotCache, { mode: 0o700 });
+  fs.mkdirSync(cacheDir);
   fs.chmodSync(cacheDir, 0o755);
   const res = await openInChild(home, path.join(cacheDir, 'index.db'));
   assert.equal(res.available, true, `default directory must be tightened and open: ${res.reason}`);
@@ -69,7 +71,7 @@ linuxIndexTest('R3.5.2: a symlinked default cache directory is refused and its t
   const real = path.join(home, 'elsewhere');
   fs.mkdirSync(real);
   fs.chmodSync(real, 0o755);
-  fs.mkdirSync(path.join(home, '.cache'), { recursive: true });
+  fs.mkdirSync(path.join(home, '.cache'), { mode: 0o700 });
   fs.symlinkSync(real, path.join(home, '.cache', 'agent-archive-viewer'));
   const res = await openInChild(home, path.join(home, '.cache', 'agent-archive-viewer', 'index.db'));
   assert.equal(res.available, false, 'a symlinked default directory must be refused');
@@ -80,8 +82,10 @@ linuxIndexTest('R3.5.2: a symlinked default cache directory is refused and its t
 
 linuxIndexTest('R3.5.3: a default cache directory owned by another user is refused and left unchanged', { skip: !isRoot && 'needs root to chown' }, async t => {
   const home = tmpDir(t, 'aav-r3-5-3-');
-  const cacheDir = path.join(home, '.cache', 'agent-archive-viewer');
-  fs.mkdirSync(cacheDir, { recursive: true });
+  const dotCache = path.join(home, '.cache');
+  const cacheDir = path.join(dotCache, 'agent-archive-viewer');
+  fs.mkdirSync(dotCache, { mode: 0o700 });
+  fs.mkdirSync(cacheDir);
   fs.chmodSync(cacheDir, 0o755);
   fs.chownSync(cacheDir, 65534, 65534);
   const res = await openInChild(home, path.join(cacheDir, 'index.db'));
