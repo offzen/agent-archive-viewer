@@ -240,7 +240,7 @@ async function main() {
     assert.equal(docStandalone.localIndex.enabled, true);
     const fileIndexEngine = docStandalone.localIndex.available ? 'local-fts5' : 'scan';
     assert.equal(docStandalone.sources.length, 8, 'All 8 simulated sources must be healthy');
-    step('CLI `doctor` verifies all 8 sources active + local SQLite FTS5 enabled + standalone mode');
+    step(`CLI \`doctor\` verifies all 8 sources active + file index engine \`${fileIndexEngine}\` (enabled=${docStandalone.localIndex.enabled}, available=${docStandalone.localIndex.available}) + standalone mode`);
 
     // 2. Start Real HTTP Server Subprocess in Standalone Mode
     const base = `http://127.0.0.1:${port}`;
@@ -276,7 +276,7 @@ async function main() {
       assert.ok(bucket && bucket.count >= 1, `Expected hit in ${expectedSource} for ${term}`);
       assert.equal(bucket.engine, expectedEngine);
     }
-    step('Cross-source `/api/search` hits all 8 adapters via `fts5`, `dsh-fts5`, and `local-fts5`');
+    step(`Cross-source \`/api/search\` hits all 8 adapters via \`fts5\`, \`dsh-fts5\`, and \`${fileIndexEngine}\``);
 
     // Verify 2-char CJK short query fallback + T3 `t3-context://` resolution + redaction + Markdown export
     const t3Cjk = await (await fetch(`${base}/api/sources/t3/sessions?q=${encodeURIComponent('短词')}`)).json();

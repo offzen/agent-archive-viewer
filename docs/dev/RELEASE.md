@@ -43,7 +43,7 @@ docker run --rm --entrypoint node agent-archive-viewer:rc -e 'import fs from "no
 1. **定稿版本元数据与变更日志**：
    - 同步更新 `package.json` 版本号、`docs/USER-GUIDE.md`、`docs/MANUAL.md`、`docs/dev/TESTING.md` 适用版本标头及 [`CHANGELOG.md`](../../CHANGELOG.md) 对应章节（由 `test/doc-alignment.test.mjs` 强制校对）。
 2. **合入发布主干并确认矩阵全绿**：
-   - 本工作区 `origin` 是私有 Forgejo，不能作为公开发布入口；完成私有审查和独立签核后，须由授权的公开发布器将同一候选 SHA 推送至 `offzen/agent-archive-viewer`，等待 `.github/workflows/ci.yml` 的 Ubuntu（`Node 22.16.0` + `Node 24`）、macOS 与 Windows 全部绿灯。
+   - 按维护者私有工作区惯例，其 `origin` 指向私有 Forgejo，不能作为公开发布入口（公开仓克隆者的 `origin` 可能不同，须以实际授权的发布远端为准）；完成私有审查和独立签核后，须由授权的公开发布器将同一候选 SHA 推送至 `offzen/agent-archive-viewer`，等待 `.github/workflows/ci.yml` 的 Ubuntu（`Node 22.16.0` + `Node 24`）、macOS 与 Windows 全部绿灯。
 3. **推送不可变 Annotated Tag 触发同 SHA 发布流水线**：
    ```bash
    git tag -a vX.Y.Z -m "Release vX.Y.Z"

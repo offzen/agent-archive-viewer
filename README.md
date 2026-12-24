@@ -25,9 +25,11 @@ Zero-dependency, local-first Web workbench and CLI for browsing and full-text se
 
 ## Changes in v0.3.4
 
-- Preserve inline indexing progress when an HTTP search expires or disconnects.
-- Omit the incomplete final line from truncated text previews.
-- Keep HTTP requests responsive while the DSH recall hook runs.
+- **Upgrade & Index Policy**: Legacy `v0.3.3` derived index caches (v3 marker) are preserved on disk and refused for in-place reuse or maintenance (`rebuild`/`reindex`/`drop`/`vacuum`); switch to a clean admitted `indexDbPath` to re-enable derived FTS5 (otherwise searches fall back to direct file scan). `index status` is zero-write metadata-only (`statistics unavailable`; check `doctor` or `/api/health` for live counts). On Linux, `indexDbPath` must be absolute (no `.`/`..`), ancestors must lack `0o022` write bits (a user-owned `0775` `~/.cache` is refused; `0755` passes), and the leaf directory must be `0700` (only the exact default `~/.cache/agent-archive-viewer` may be tightened on `init`/`rebuild`). macOS and Windows keep local derived FTS disabled and use scan fallback.
+- **Maintenance & Diagnostics**: `index rebuild|reindex|drop|vacuum` hold an exclusive maintenance lock and exit with code `3` on policy or maintenance refusal. `/api/health` reports `localIndex.mode`, `trust`, `statisticsAvailable`, and `workers` without SQLite work on the request thread.
+- **Worker-Isolated Regex & Timeouts**: User regex searches run in the worker pool with a 5 s execution deadline (separate from the 30 s ordinary job timeout), a 32,768 UTF-16 code-unit per-field cap (`regexFieldCapped` over HTTP `/api/search`; not currently forwarded in CLI JSON), and `cancelGraceMs` (5 s default). In dual-worker mode, startup pre-warms the ordinary `search` worker only; `regex` spawns on demand.
+- **Workspace Tag-Bar Resizer**: Drag or use keyboard shortcuts (`ArrowUp`/`ArrowDown` ±16 px, `Shift` ±48 px, `Home`/`End`, double-click or `Enter`/`Space` to reset) on the `.group-resizer` handle below the workspace tag bar (`localStorage` persisted, default max height `184px`).
+- **Reliability & Safety**: Preserve inline indexing progress when an HTTP search expires or disconnects; omit the incomplete final line from truncated text previews; keep HTTP requests responsive while the DSH recall hook runs; bound DSH CJK substring scans to 10,000 rows (`truncated` when capped); omit `created_at`/`updated_at`/`exported_at` when timestamps are disabled.
 
 ## Changes in v0.3.3
 

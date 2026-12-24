@@ -123,7 +123,8 @@ flowchart TB
    - **角色过滤**：在支持角色索引的数据源中，可限定只搜 `仅用户提问` 或 `仅助手回复`（快速找回自己提过的 Prompt 或助手给出的最终方案）。
    - **时间范围与浏览器本地时区显示**：Web 界面中的会话卡片、提问大纲、阅读器头部起止时间、消息气泡时间、结案提示与诊断同步时间均自动按**当前浏览器本地时间**（`YYYY-MM-DD HH:mm[:ss]`）展示，鼠标悬停可同时查看带 `UTC±HH:MM` 偏移的完整本地时间与原始 `UTC` 时间；顶栏时间筛选支持 `今天`、`近 7 天`、`近 30 天` 及 `自定义起止日期`（自动按浏览器本地自然日 `00:00:00.000 ~ 23:59:59.999` 转为 ISO 时刻闭区间下推至底层索引过滤，即便服务端运行在 UTC 容器内也能与浏览器自然日严格对齐；T3 会话列表与检索标题回退分支按真实末条对话时间 `lastMessageAt` 排序与日期过滤，正文检索命中则按匹配消息时间过滤并按相关度/消息时间排序，避免批量结案刷新 `updated_at` 导致旧会话置顶或误匹配 `今天`）。
    - **已结案标记与过滤（`SETTLED` / `隐藏已结案`）**：对于声明 `settledFilter` 能力的数据源（如 `T3 Code`）及包含该源的 `🌐 全部` 视图，顶栏会显示 **`隐藏已结案`**（`Hide settled`，状态保存在 `localStorage['aav_hide_settled_v1']`）开关，支持服务端同步过滤已结案会话与纯结案项目胶囊；会话卡片与主阅读区标题旁会渲染 **`SETTLED`** 徽章（`⭐ 收藏` 视图不会静默隐藏已收藏的结案会话）。
-   - **安全正则（`Regex`）**：勾选后支持正则表达式匹配（内置嵌套量词防护，避免慢查询卡死）。
+   - **安全正则（`Regex`）**：勾选后支持正则表达式匹配（内置静态重叠量词防护、探针预筛、独立 `5s` 执行超时与普通任务 `30s` 分离；每个字段仅匹配前 `32,768` 个 UTF-16 码元，超长字段会在 HTTP 响应返回 `regexFieldCapped: true` 并在界面给出截断提醒，含零命中场景）。
+   - **分组标签栏高度调节（`.group-resizer`）**：点击具体数据源出现多行项目/分组胶囊时，可拖动胶囊栏与状态行之间的分隔条调整最大高度（默认 `184px`、最小 `48px`，上限动态取会话栏高度的 `72%` 且为列表预留 `100px`），也支持键盘焦点调节（`ArrowUp`/`ArrowDown` ±`16px`、按住 `Shift` ±`48px`、`Home`/`End` 最小/最大）与双击/`Enter`/`Space` 重置，偏好保存在 `localStorage['aav_group_bar_max_h_v1']`。
    - **增量分页与跨源切入**：单源列表或搜索结果超过单页上限（`hasMore: true`）时，列表底部会提供 **「加载更多（Load more）」** 按钮按页追加历史会话；在 **`🌐 全部`** 跨源视图下，若某个数据源命中数达到单源展示上限，分组标题栏右侧会显示 **`查看该源更多 →`** 一键切入该源完整分页列表。
    - **扫描上限提示**：若超大会话目录在无索引模式下触发单次目录扫描上限，系统会优先按最新修改时间保留最近会话，并在列表顶部显示截断提示条（已知旧会话 ID 的直达链接与导出仍可正常打开）；当 T3 搜索结果超出单次扫描行数上限（精确等于上限时不误报截断）且翻至已扫描末页时，列表底部会渲染 `.aav-scan-cap-note` 尾注（即使已配置 MCP 亦始终提示可能存在未扫描命中），提醒缩小时间、分组或关键词范围。
    - **索引与数据源诊断弹窗（`📊 索引与数据源状态`）**：点击顶栏标题右侧的状态徽章（已配置 MCP 时实时区分 `MCP 在线` / `MCP 待命` / `MCP 断连`）即可打开实时诊断面板，查看本地 SQLite FTS5 索引状态（正常 / 降级直接扫描 / 已禁用）、已索引文档数、最后同步时间、降级原因、各数据源跳过/畸形文件计数、**MCP 增强检索插件**（连接状态、配置档与传输、已发现工具数与最近连接错误）及已脱敏告警（自动去重）；若检索返回 0 命中，列表区还会自动给出上下文排障提示（当前筛选条件、索引降级状态、跳过畸形文件计数与一键打开诊断面板按钮）。
@@ -162,6 +163,14 @@ flowchart TB
 - **工作区根目录**：优先使用显式的 `workspaceRoots`，按规范路径去重，省略自动发现且严格包含显式根的上级目录；识别到的自动发现工作树标注 `(worktree)`。
 - **摘要和消息时间**：Markdown 摘要最多探测 65,536 字节以读取较长的 Frontmatter；T3 消息头优先显示有效的 `updatedAt`，否则使用 `createdAt`。
 
+### 2.5 v0.3.4 变更与升级说明
+
+- **旧缓存不兼容与 `index status` 行为变更**：`v0.3.3` 生成的派生缓存库（v3 标记）及不完整发布会被**保留在磁盘且拒绝原地复用或执行 `rebuild`/`reindex`/`drop`/`vacuum`**，受影响文件源自动回退直接扫描；如需恢复本地 FTS5，请配置一个干净且通过准入的新 `indexDbPath` 绝对路径（或手工移走旧目录）。`index status` 为零写入元数据检查，固定输出 `statistics unavailable`（`indexedDocs: null`、`lastSyncAt: null`），实时可用性与文档计数请改查 `doctor` 或 `/api/health`。
+- **目录权限与平台限制**：Linux 上 `indexDbPath` 必须为绝对路径且不含 `.`/`..`；祖先目录须无组/其他写位（`0o022`，例如 `umask 0002` 下常见用户所有的 `~/.cache` `0775` 会被 `writable-directory` 拒绝，而 `0755` 可通过），索引直属目录须为当前用户所有的 `0700`（仅当直属目录恰为默认 `~/.cache/agent-archive-viewer` 且非符号链接时，`init`/`rebuild` 才会尝试收紧权限；自定义宽权限目录一律拒绝且不自动修改）。macOS 与 Windows 当前禁用本地派生 FTS，使用直接文件扫描回退。
+- **正则超时与截断语义**：普通搜索默认 `30s`，正则默认 `5s`（排队与执行独立计时）；正则每字段仅匹配前 `32,768` 个 UTF-16 码元，HTTP `/api/search` 返回 `regexFieldCapped: true` 并在界面提示（CLI `search --json` 暂未透传该字段）；内联索引取消默认宽限期 `cancelGraceMs` 为 `5s`（到点发起终止，确认终止后释放槽位）。
+- **分组标签栏调高**：新增 `.group-resizer` 分隔条（拖拽、键盘调节、双击/`Enter`/`Space` 重置，`localStorage` 持久化，默认最大高度 `184px`）。
+- **DSH 中文补扫与导出时间戳**：DSH 在 `MATCH` 前缀检索之外对中文查询补充倒序行号 `10,000` 行有界子串扫描（触达上限时标记 `truncated`）；关闭导出时间戳（`--no-timestamps` / `timestamps=0`）时同步省略 frontmatter 中的 `created_at`、`updated_at` 与 `exported_at`。
+
 ## 3. 键盘快捷键速查表
 
 在页面任意非输入焦点处按 **`?`** 可随时呼出快捷键面板：
@@ -187,7 +196,7 @@ flowchart TB
 # 1) 环境与数据源健康体检（默认退出码 0；加 --strict 在索引或配置源异常时返回非零退出码供 CI/脚本断言）
 node bin/archive-viewer.mjs doctor --config ./archive-viewer.local.json --strict
 
-# 2) 本地 SQLite FTS5 派生缓存索引查看、重建（含 WAL 空间回收）、压缩与清理
+# 2) 本地 SQLite FTS5 派生缓存索引元数据检查（status 为零写入、输出 statistics unavailable；实时计数查 doctor）、重建（含 WAL 空间回收）、压缩与清理（策略或维护占用拒绝退出码为 3）
 node bin/archive-viewer.mjs index status --config ./archive-viewer.local.json
 node bin/archive-viewer.mjs index rebuild --config ./archive-viewer.local.json
 node bin/archive-viewer.mjs index vacuum --config ./archive-viewer.local.json
@@ -249,8 +258,8 @@ node bin/archive-viewer.mjs mcp link ~/gitea-search-mcp \
    只要服务启动时显式指定了 `--config ./archive-viewer.local.json`（或环境变量 `ARCHIVE_VIEWER_CONFIG`），修改数据源、工作区白名单、鉴权口令或 MCP 配置后均无需重启——点击浏览器右上角的 **`🔄`（热重载）** 即可在线生效（仅更改监听地址 `host` 或端口 `port` 时需重启进程；若启动时未传 `--config`，请重启并加上 `--config`）。
 5. **DSH 会话列表能看到历史冷会话，但搜索时提示仅检索了元数据或打不开正文？**
    请运行 `node bin/archive-viewer.mjs doctor` 检查宿主机是否已安装 `zstd` CLI（读取 `.v4.jsonl.zstd` 所需；未安装时打开会话返回 `HTTP 503` 安装提示，解压超过 `64 MiB` 返回 `HTTP 413`，损坏流返回隐去宿主路径的脱敏 `HTTP 500`）。此外，单机模式默认查询热会话 FTS5 库（`session-query.sqlite`）与冷会话目录摘要，不会在单次请求中暴力解压上千个冷归档包；如需全量历史冷归档中文全文检索，请按第 5 节挂载 `gitea-search-mcp`。
-6. **搜索返回 0 命中，或遇到未编译 FTS5 的 Node / 缓存库损坏 / 只读缓存目录，或 Codex 会话标题仍显示引导头怎么办？**
-   服务启动时会自动探测 `node:sqlite` + FTS5 与本地缓存目录可写性：若不可用，6 个文件类数据源（`markdown`、`claude`、`codex`、`gemini`、`aider`、`opencode`）会自动回退为直接文件扫描（不会静默漏搜）；Codex CLI 源会自动剥离 `# AGENTS.md instructions` / `<INSTRUCTIONS>` / `<environment_context>` 等注入引导头并通过 `extractor_version:codex` 自动刷新旧缓存标题；若派生缓存库（`search-index.sqlite`）因断电等原因出现 SQLite 损坏，系统会自动安全清理损坏缓存并重建干净索引。你也可以随时点击顶栏状态徽章打开 **「📊 索引与数据源状态」** 弹窗，或运行 `node bin/archive-viewer.mjs index status` / `index rebuild` 与 `doctor --strict` 排查。
+6. **搜索返回 0 命中，或遇到未编译 FTS5 的 Node / 缓存库损坏 / 旧版 v3 缓存 / 只读或 `0775` 缓存目录，或 Codex 会话标题仍显示引导头怎么办？**
+   服务启动时会自动探测 `node:sqlite` + FTS5 与本地缓存目录准入策略：在 macOS/Windows 或目录/权限未通过准入时（如 Linux 上用户所有的 `~/.cache` 为 `0775` 而非 `0755`/`0700`），6 个文件类数据源（`markdown`、`claude`、`codex`、`gemini`、`aider`、`opencode`）会自动回退为直接文件扫描（不会静默漏搜）；Codex CLI 源会自动剥离 `# AGENTS.md instructions` / `<INSTRUCTIONS>` / `<environment_context>` 等注入引导头并通过 `extractor_version:codex` 自动刷新旧缓存标题。**注意区分**：已通过 v4 标记验证但发生 SQLite 损坏的派生缓存可按自愈策略清理重建；而来自 `v0.3.3` 的旧 v3 标记缓存或不完整缓存会被**保留且拒绝原地复用或执行 `rebuild`/`drop`/`vacuum`**，请改用干净且通过准入的新 `indexDbPath` 绝对路径（或先停止服务后手工移走旧目录）。实时可用性与文档统计请点击顶栏状态徽章打开 **「📊 索引与数据源状态」** 弹窗，或运行 `node bin/archive-viewer.mjs doctor --strict` 查看（`index status` 仅做零写入元数据检查并输出 `statistics unavailable`）。
 
 ---
 
