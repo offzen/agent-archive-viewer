@@ -1,6 +1,6 @@
 # Agent Archive Viewer 测试流程与模拟沙箱规范（Testing & QA Guide）
 
-> 适用版本：`v0.3.3` · Node.js `>=22.16.0` · 零外部 npm 依赖 · 全流程支持离线与隔离容器/测试环境执行
+> 适用版本：`v0.3.4` · Node.js `>=22.16.0` · 零外部 npm 依赖 · 全流程支持离线与隔离容器/测试环境执行
 
 ---
 
@@ -27,7 +27,7 @@ flowchart LR
 | **Gate 1：静态卫生与不变量对齐** | `npm run test:hygiene`<br>`npm run test:vendor`<br>`npm run test:docs` | • 零私钥、API Token、RFC1918 私网地址或内部域名残留（发版态加 `--require-history` 扫全量 Git 历史）<br>• `check-static-invariants.mjs` 校验前后端敏感黑名单同构、`Dockerfile` 非 root 与 `/healthz` `HEALTHCHECK` 及离线文档打包隔离、SQLite `LIKE ... ESCAPE`、前端零裸 `fetch`/内联脚本与全仓语法检查<br>• `public/vendor/*` 6 个离线前端依赖 SHA-256 严格一致<br>• `package.json`、`CHANGELOG.md`、`README.md`、`docs/USER-GUIDE.md`、`docs/MANUAL.md`、`docs/dev/*` 与 CLI 参数（含 `index` 子命令）、环境变量、全量 HTTP 路由（含 `/api/active-tasks` 与 `/api/sources/:id/*`）双向 100% 对齐且无断链 | 0 违规、0 漂移 |
 | **Gate 2：单元与安全契约测试** | `npm test` | • 8 类数据源解析、多帧 `zstd` 解码（含缺 `zstd` `503`、`>64 MiB` `413` `ENOBUFS`/`MAXBUFFER` 与损坏流 `500` 零宿主路径泄露）、DSH `session-query.sqlite` `MATCH`-first 检索<br>• 本地增量 FTS5（微批同步、WAL 截断、损坏自愈、`index` 源库保护、`trigram` + 短词中文 `LIKE` + 角色与夏令时自然日过滤下推）及 T3 活跃任务监控、`settled`/`lastMessageAt`、`scanCap + 1` 精确截断与 `unscannedMatches`、Codex 引导头剥离<br>• `MCP_ARGS_JSON`/`MCP_HEADERS_JSON`、`since`/`until` 与 `/api/mcp/*` 参数严格边界校验、`realpath` 沙箱、宽目录阻断（含 macOS `/private/etc`）、路径感知敏感文件 `403`（含 `.kube/config`、POSIX `\`/`\n` 防护与 `.env.example` 模板放行）、20 类线性时间（`<50ms` 防 ReDoS）脱敏、Host 头防 DNS 重绑定与 CSP/CSRF/Bearer/Cookie 鉴权<br>• 协议中立 `generic-search`、`gitea-search` 三路 RRF 对比与非只读工具 `403` 拦截 | 全部用例 PASS、0 失败、0 跳过 |
 | **Gate 3：模拟环境部署与黑盒 E2E** | `npm run test:e2e` | 顺序：① CLI `doctor` 验证八源、FTS5 与单机模式；② 启动独立 HTTP 子进程，验证严格 CSP 与 `generic-search` 初始态；③ 八源 `/api/search`（`fts5`、`dsh-fts5`、`local-fts5`）；④ 双字中文回退、T3 附件、脱敏 Markdown 导出；⑤ 工作区读取、Diff/PNG/沙箱 SVG、敏感文件与软链接越界拦截；⑥ DSH 多帧冷会话 `recall` 与 CSRF；⑦ CLI `mcp link`、`/api/admin/reload`、三路 RRF 及写工具 `403`；⑧ 离线文档与 `docs/dev` 隔离；⑨ CLI `search`、Bearer 与 HttpOnly Cookie 鉴权；⑩ `npm pack` 树外解包验证。 | 10 阶段全部通过 |
-| **Gate 4：Forgejo Linux CI** | `.forgejo/workflows/ci.yml` | 推送至 `main` 或 PR 时在 `ubuntu-latest` 使用运行器自带的 Node.js（检查 `>=22.16.0`），按需安装 `zstd`，执行 `npm run check:all`；无 OS/Node 矩阵。另有 `.forgejo/workflows/contract-lock.yml` 用可信基线校验指向 `main` 的 PR。 | 工作流全绿 |
+| **Gate 4：Forgejo Linux CI** | `.forgejo/workflows/ci.yml` | 推送至 `main` 或 PR 时在 `ubuntu-latest` 使用运行器自带的 Node.js（检查 `>=22.16.0`），按需安装 `zstd`，执行 `npm run check:all`；无 OS/Node 矩阵。 | 工作流全绿 |
 | **Gate 5：GitHub 跨平台矩阵 CI** | `.github/workflows/ci.yml` | 仅在 `github.com` 运行：macOS（Node 22）在工作流触发时运行；Ubuntu（Node `22.16.0` 和 `24`）与 Windows（Node 22）仅在公开仓库或 `workflow_dispatch` / `workflow_call` 输入 `run_all_platforms: true` 时运行。各作业执行 `npm run check:all`。 | 目标平台作业全绿 |
 
 ---

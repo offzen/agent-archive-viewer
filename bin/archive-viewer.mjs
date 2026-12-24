@@ -292,16 +292,16 @@ function handleIndexCommand(cli, core) {
   const config = resolveConfig({ cli });
 
   if (action === 'status') {
-    const statusPayload = core.inspectDerivedIndexStatus(config.indexDbPath, { config });
+    const statusPayload = core.inspectDerivedIndexStatus(config.indexDbPath, { config, protectedPaths: config.protectedPaths ?? [] });
+    if (!statusPayload.ok) process.exitCode = 1;
     if (cli.json) {
       console.log(JSON.stringify(statusPayload, null, 2));
     } else {
       console.log(`[index status] dbPath=${statusPayload.dbPath || '(disabled)'}`);
-      console.log(
-        `  exists=${statusPayload.exists} dbBytes=${statusPayload.dbBytes} walBytes=${statusPayload.walBytes} ` +
-          `indexedDocs=${statusPayload.indexedDocs} fts5Supported=${statusPayload.fts5Supported}`,
-      );
-      console.log(`  lastSyncAt=${statusPayload.lastSyncAt || 'never'} degradedReason=${statusPayload.degradedReason || 'none'}`);
+      const shown = value => value == null ? 'unknown' : value;
+      console.log('  exists=' + shown(statusPayload.exists) + ' dbBytes=' + shown(statusPayload.dbBytes) + ' walBytes=' + shown(statusPayload.walBytes) + ' shmBytes=' + shown(statusPayload.shmBytes));
+      console.log('  indexedDocs=statistics unavailable fts5Supported=' + statusPayload.fts5Supported);
+      console.log('  lastSyncAt=statistics unavailable degradedReason=' + (statusPayload.degradedReason || 'none'));
     }
     return;
   }
@@ -310,13 +310,19 @@ function handleIndexCommand(cli, core) {
     throw new Error('Derived SQLite index path is unset or disabled. Pass --index-db <path> or configure indexDbPath.');
   }
 
-  const isDestructiveReset = action === 'drop' || action === 'rebuild';
-  const absDb = core.validateDerivedIndexDbPath(config.indexDbPath, {
-    config,
-    checkForeignSchema: true,
-    allowCorruptWithProof: isDestructiveReset,
-    requireOwnershipIfExists: true,
+  const operationName = action === 'reindex' ? 'rebuild' : action;
+  const admission = core.admitIndexPath(config.indexDbPath, {
+    purpose: 'maintenance', operation: operationName, config, protectedPaths: config.protectedPaths ?? [],
   });
+  if (!admission.ok) throw Object.assign(new Error(admission.reason || 'Refusing index path'), { code: 'EINDEXDIRPOLICY', exitCode: 3 });
+  const absDb = admission.path;
+  if (action === 'drop' && admission.absent) {
+    const out = { ok: true, action: 'drop', dbPath: absDb, removed: false, removedFiles: [] };
+    if (cli.json) console.log(JSON.stringify(out, null, 2));
+    else console.log('[index drop] Already absent (no-op)');
+    return;
+  }
+  const maintenanceLock = core.acquireIndexMaintenanceLock(admission);
 
   const statFileBytes = fp => {
     try {
@@ -327,8 +333,18 @@ function handleIndexCommand(cli, core) {
     }
   };
 
+  // drop / rebuild unlink the index files: hold the cross-process maintenance lock, which refuses
+  // while any other process (a running server, worker or CLI search) holds the index open (AUD-034-08).
+  try {
+    runIndexAction(action, rawAction, cli, core, config, absDb, statFileBytes, maintenanceLock);
+  } finally {
+    maintenanceLock?.release();
+  }
+}
+
+function runIndexAction(action, rawAction, cli, core, config, absDb, statFileBytes, maintenanceLock) {
   if (action === 'drop') {
-    const { removedFiles } = core.removeDerivedIndexFiles(absDb, { config, removeMarker: true });
+    const { removedFiles } = core.removeDerivedIndexFiles(absDb, { config, protectedPaths: config.protectedPaths ?? [], owner: maintenanceLock, removeMarker: true });
     const out = {
       ok: true,
       action: 'drop',
@@ -346,7 +362,7 @@ function handleIndexCommand(cli, core) {
 
   if (action === 'vacuum') {
     const beforeBytes = statFileBytes(absDb);
-    const localIndex = core.createLocalSearchIndex({ dbPath: absDb, config });
+    const localIndex = core.createLocalSearchIndex({ dbPath: absDb, config, protectedPaths: config.protectedPaths ?? [], maintenanceOwner: maintenanceLock });
     let afterStats;
     let vac;
     try {
@@ -386,8 +402,8 @@ function handleIndexCommand(cli, core) {
   }
 
   if (action === 'rebuild') {
-    core.removeDerivedIndexFiles(absDb, { config, removeMarker: false });
-    const localIndex = core.createLocalSearchIndex({ dbPath: absDb, config });
+    core.removeDerivedIndexFiles(absDb, { config, protectedPaths: config.protectedPaths ?? [], owner: maintenanceLock, removeMarker: true });
+    const localIndex = core.createLocalSearchIndex({ dbPath: absDb, config, protectedPaths: config.protectedPaths ?? [], maintenanceOwner: maintenanceLock });
     const syncedSources = {};
     let finalStats = null;
     let cpResult = null;
@@ -620,8 +636,9 @@ async function main() {
 
   if (sub === 'doctor') {
     const fts5Probe = core.probeSqliteFts5();
-    const localIndex = config.indexDbPath ? core.createLocalSearchIndex({ dbPath: config.indexDbPath, config }) : null;
+    const localIndex = config.indexDbPath ? core.createLocalSearchIndex({ dbPath: config.indexDbPath, config, protectedPaths: config.protectedPaths ?? [] }) : null;
     const indexStats = localIndex ? localIndex.stats() : null;
+    const indexStatus = core.inspectDerivedIndexStatus(config.indexDbPath, { config, protectedPaths: config.protectedPaths ?? [] });
     const registry = core.createSourceRegistry(config, { localIndex });
     let zstdVer = 'unavailable';
     try { zstdVer = execFileSync('zstd', ['--version'], { encoding: 'utf8' }).trim(); } catch {}
@@ -637,11 +654,16 @@ async function main() {
       localIndex: {
         enabled: Boolean(localIndex),
         available: Boolean(indexStats?.available),
-        fts5Supported: indexStats ? indexStats.fts5Supported : fts5Probe.fts5,
-        dbPath: config.indexDbPath || null,
+        fts5Supported: fts5Probe.fts5,
+        dbPath: config.indexDbPath ? '<configured-index>' : null,
         indexedDocs: indexStats?.indexedDocs || 0,
         lastSyncAt: indexStats?.lastSyncAt || null,
-        degradedReason: indexStats?.degradedReason || (!fts5Probe.ok ? fts5Probe.error : null),
+        degradedReason: indexStats?.degradedReason || indexStatus.degradedReason || (!fts5Probe.ok ? fts5Probe.error : null),
+        mode: indexStats?.available ? 'enabled' : indexStatus.mode,
+        trust: indexStats?.available ? 'verified' : indexStatus.trust,
+        statisticsAvailable: Boolean(indexStats?.available),
+        component: indexStatus.component,
+        fix: indexStatus.fix,
       },
       sources: registry.healthAll(),
       mcpConfigured,
@@ -686,7 +708,7 @@ async function main() {
         throw new CliUsageError(rxErr instanceof Error ? rxErr.message : String(rxErr));
       }
     }
-    const localIndex = config.indexDbPath ? core.createLocalSearchIndex({ dbPath: config.indexDbPath, config }) : null;
+    const localIndex = config.indexDbPath ? core.createLocalSearchIndex({ dbPath: config.indexDbPath, config, protectedPaths: config.protectedPaths ?? [] }) : null;
     try {
       const registry = core.createSourceRegistry(config, { localIndex });
       const adapters = registry.list();
@@ -756,6 +778,10 @@ async function main() {
             engine: res.engine || 'scan',
             truncated: Boolean(res.truncated),
             metadataOnly: Boolean(res.metadataOnly),
+            total: typeof res.total === 'number' ? res.total : items.length,
+            hasMore: res.hasMore === true,
+            ...(res.totalIsLowerBound || res.truncated ? { totalIsLowerBound: true } : {}),
+            unscannedMatches: Boolean(res.unscannedMatches || (res.truncated && !res.hasMore)),
             ...(res.indexFallback ? { indexFallback: true } : {}),
             ...(res.degradedReason ? { degradedReason: res.degradedReason } : {}),
             count: items.length,
@@ -915,6 +941,6 @@ if (isMain) {
     } else {
       console.error(`[agent-archive-viewer] ${safeMsg}`);
     }
-    process.exitCode = err?.exitCode || 1;
+    process.exitCode = err?.exitCode || (['EINDEXDIRPOLICY', 'EINDEXMAINT'].includes(err?.code) ? 3 : 1);
   });
 }

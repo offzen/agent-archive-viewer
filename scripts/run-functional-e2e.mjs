@@ -238,6 +238,7 @@ async function main() {
     );
     assert.equal(docStandalone.mcpConfigured, false);
     assert.equal(docStandalone.localIndex.enabled, true);
+    const fileIndexEngine = docStandalone.localIndex.available ? 'local-fts5' : 'scan';
     assert.equal(docStandalone.sources.length, 8, 'All 8 simulated sources must be healthy');
     step('CLI `doctor` verifies all 8 sources active + local SQLite FTS5 enabled + standalone mode');
 
@@ -261,12 +262,12 @@ async function main() {
     const crossQueries = [
       ['ZeroCopyQuorumPipeline', 't3', 'fts5'],
       ['EpollBackpressureQueue', 'dsh', 'dsh-fts5'],
-      ['MerkleCompactionCursor', 'markdown', 'local-fts5'],
-      ['BTreePageLatch', 'claude', 'local-fts5'],
-      ['SimdVarintDecoder', 'codex', 'local-fts5'],
-      ['HnswGraphQuantizer', 'gemini', 'local-fts5'],
-      ['TokenBucketLimiter', 'aider', 'local-fts5'],
-      ['LockFreeRingBuffer', 'opencode', 'local-fts5'],
+      ['MerkleCompactionCursor', 'markdown', fileIndexEngine],
+      ['BTreePageLatch', 'claude', fileIndexEngine],
+      ['SimdVarintDecoder', 'codex', fileIndexEngine],
+      ['HnswGraphQuantizer', 'gemini', fileIndexEngine],
+      ['TokenBucketLimiter', 'aider', fileIndexEngine],
+      ['LockFreeRingBuffer', 'opencode', fileIndexEngine],
     ];
     for (const [term, expectedSource, expectedEngine] of crossQueries) {
       const res = await (await fetch(`${base}/api/search?q=${encodeURIComponent(term)}`)).json();

@@ -917,7 +917,7 @@ test('SA-05 & NV-01: Regex syntax/ReDoS returns 400 across HTTP & adapters; T3 f
   assert.equal(rRedos.status, 400);
 });
 
-test('SA-06: Duplicate sessionId deduplicates without orphan FTS rows or flip-flop writes; shared LocalSearchIndex scopes per directory', t => {
+test('SA-06: Duplicate sessionId deduplicates without orphan FTS rows or flip-flop writes; shared LocalSearchIndex scopes per directory', { skip: process.platform !== 'linux' }, t => {
   const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'aav-sa06-'));
   let idx06 = null;
   t.after(() => {
@@ -1003,7 +1003,7 @@ test('SA-07 & SA-08: SQLite LIKE wildcard escaping, symlink loop safety, multi-b
   idx07 = localIndex;
   const md = createMarkdownAdapter({ dirs: [mdDir], ttlMs: 0, localIndex });
   const likeHits = md.searchSessions({ q: '_z' });
-  assert.equal(likeHits.engine, 'local-like');
+  assert.equal(likeHits.engine, process.platform === 'linux' ? 'local-like' : 'scan');
   assert.deepEqual(likeHits.items.map(i => i.title), ['Literal']);
 
   // 2. Recursive symlink loop inside workspace directory terminates cleanly in `listDirectory`
@@ -1306,7 +1306,12 @@ test('Claude Hotspot Audit Remediations: DNS rebinding guard, Auth ReDoS, nested
   const mdSingle = createMarkdownAdapter({ dirs: [dirA], ttlMs: 0, localIndex: sharedIdx });
   assert.equal(mdBoth.searchSessions({ q: 'SharedScopeBeta' }).items.length, 1);
   assert.equal(mdSingle.searchSessions({ q: 'SharedScopeAlpha' }).items.length, 1);
-  assert.equal(sharedIdx.stats().indexedDocs, 2, 'Single-dir search must not delete sibling-dir rows from shared index');
+  assert.equal(sharedIdx.isAvailable(), process.platform === 'linux');
+  if (sharedIdx.isAvailable()) {
+    assert.equal(sharedIdx.stats().indexedDocs, 2, 'Single-dir search must not delete sibling-dir rows from shared index');
+  } else {
+    assert.equal(sharedIdx.stats().indexedDocs, 0, 'refused indexes remain empty on scan-only platforms');
+  }
 
   // 4. P2-6 & P3: dsh-recall refuses `.ssh` cwd creation and rejects ambiguous short session prefixes
   const dshRoot = path.join(tmp, 'dsh-ambig');

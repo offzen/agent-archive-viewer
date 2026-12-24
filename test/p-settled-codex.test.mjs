@@ -945,7 +945,7 @@ test('B2 (Web UI VM): #hideSettled persistence, group fallback, outer .item pref
   assert.equal(headBadge.classList.contains('vk-hidden'), true, 'switching to unsettled session must hide #vSettledBadge');
 });
 
-test('B3 (Codex Adapter + LocalSearchIndex): extractMeaningfulCodexTitle header stripping, fallback, Claude isolation, and extractor_version:codex = 2 cache refresh preserving OWNERSHIP_MAGIC & fts_seq', t => {
+test('B3 (Codex Adapter + LocalSearchIndex): extractMeaningfulCodexTitle header stripping, fallback, Claude isolation, and extractor_version:codex = 2 cache refresh preserving OWNERSHIP_MAGIC & fts_seq', { skip: process.platform !== 'linux' }, t => {
   const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'aav-b3-codex-'));
   let idx = null;
   t.after(() => {
@@ -1116,7 +1116,7 @@ test('B3 (Codex Adapter + LocalSearchIndex): extractMeaningfulCodexTitle header 
   codexAdapter.syncIndex();
 
   const markerBefore = JSON.parse(fs.readFileSync(`${idxPath}.aav-cache-meta`, 'utf8'));
-  assert.equal(markerBefore.magic, 'agent-archive-viewer-derived-index-v3');
+  assert.equal(markerBefore.magic, 'agent-archive-viewer-derived-index-v4');
   idx.close();
   idx = null;
 
@@ -1152,7 +1152,7 @@ test('B3 (Codex Adapter + LocalSearchIndex): extractMeaningfulCodexTitle header 
   assert.equal(stAfter.available, true);
   assert.equal(stAfter.degradedReason, null);
   const markerAfter = JSON.parse(fs.readFileSync(`${idxPath}.aav-cache-meta`, 'utf8'));
-  assert.equal(markerAfter.magic, 'agent-archive-viewer-derived-index-v3');
+  assert.equal(markerAfter.magic, 'agent-archive-viewer-derived-index-v4');
 
   idx.close();
   idx = null;

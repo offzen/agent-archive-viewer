@@ -11,7 +11,7 @@
 | **内置离线阅读文档** | `README.md`、`docs/USER-GUIDE.md`、`docs/MANUAL.md` | **是** | **是** | **是**（`readme` / `guide` / `manual`） |
 | **随包许可证与变更记录** | `CHANGELOG.md`、`THIRD_PARTY_NOTICES.md`、`LICENSE` | **是** | **是** | 否 |
 | **社区治理门面** | `SECURITY.md`、`CONTRIBUTING.md` | 否 | 否 | 否 |
-| **维护者工程文档** | `docs/dev/*.md`（含 `TESTING.md`、`RELEASE.md`、`BACKLOG.md`、`GOVERNANCE-LEDGER.md`） | **否**（`package.json#files` 仅匹配 `docs/*.md`） | **否**（`Dockerfile` 仅显式拷贝两份用户手册且 `.dockerignore` 排除 `docs/dev`） | **否**（固定白名单拒绝暴露） |
+| **维护者工程文档** | `docs/dev/*.md`（含 `TESTING.md`、`RELEASE.md`） | **否**（`package.json#files` 仅匹配 `docs/*.md`） | **否**（`Dockerfile` 仅显式拷贝两份用户手册且 `.dockerignore` 排除 `docs/dev`） | **否**（固定白名单拒绝暴露） |
 
 ---
 
@@ -42,15 +42,15 @@ docker run --rm --entrypoint node agent-archive-viewer:rc -e 'import fs from "no
 
 1. **定稿版本元数据与变更日志**：
    - 同步更新 `package.json` 版本号、`docs/USER-GUIDE.md`、`docs/MANUAL.md`、`docs/dev/TESTING.md` 适用版本标头及 [`CHANGELOG.md`](../../CHANGELOG.md) 对应章节（由 `test/doc-alignment.test.mjs` 强制校对）。
-2. **合入 `main` 并确认三端 CI 全绿**：
-   - 推送分支至公开主仓 `offzen/agent-archive-viewer`，等待 `.github/workflows/ci.yml` 的 Ubuntu（`Node 22.16.0` + `Node 24`）、macOS 与 Windows 全部绿灯。
+2. **合入发布主干并确认矩阵全绿**：
+   - 本工作区 `origin` 是私有 Forgejo，不能作为公开发布入口；完成私有审查和独立签核后，须由授权的公开发布器将同一候选 SHA 推送至 `offzen/agent-archive-viewer`，等待 `.github/workflows/ci.yml` 的 Ubuntu（`Node 22.16.0` + `Node 24`）、macOS 与 Windows 全部绿灯。
 3. **推送不可变 Annotated Tag 触发同 SHA 发布流水线**：
    ```bash
    git tag -a vX.Y.Z -m "Release vX.Y.Z"
-   git push origin vX.Y.Z
+   git push <authorized-public-publisher> vX.Y.Z
    ```
    - `.github/workflows/release.yml` 在同一 Tag Commit 上按序执行：
-     1. **`preflight`**：校验 Tag 版本与 `package.json` 一致，运行 `check-hygiene.mjs --require-history`、`check-static-invariants.mjs`、`verify-vendor.mjs` 与 `doc-alignment.test.mjs`；
+     1. **`preflight`**：校验附注 Tag 指向当前检出且版本与 `package.json` 一致，运行 `check-hygiene.mjs --require-history`、`check-static-invariants.mjs`、`verify-vendor.mjs` 与 `doc-alignment.test.mjs`；
      2. **`ci`**：复用 `./.github/workflows/ci.yml` 跑满 Ubuntu / macOS / Windows 全套门禁；
-     3. **`release`**：生成 `agent-archive-viewer-X.Y.Z.tgz` + `SHA256SUMS` 并树外解包校验版本与文件隔离，调用 `actions/attest-build-provenance@v2` 签发官方 Sigstore 证明，随后分两步创建 GitHub Release（从 `CHANGELOG.md` 提取对应章节说明）并上传 `.tgz` 与 `SHA256SUMS` 制品。
+     3. **`release`**：生成 `agent-archive-viewer-X.Y.Z.tgz` + `SHA256SUMS` 并校验版本与文件隔离。在检出目录之外安装同一份压缩包，验证 CLI 版本、doctor、serve、健康检查、静态资源和检索，且核对安装前后 SHA-256。随后调用 `actions/attest-build-provenance@v2` 签发官方 Sigstore 证明，随后分两步创建 GitHub Release（从 `CHANGELOG.md` 提取对应章节说明）并上传 `.tgz` 与 `SHA256SUMS` 制品。
    - 已发布的公开 Tag 永久不可覆盖或删除。

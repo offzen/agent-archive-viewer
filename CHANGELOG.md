@@ -2,6 +2,34 @@
 
 All notable changes to `agent-archive-viewer` are documented in this file.
 
+## [0.3.4] - 2026-12-24
+
+### Fixed
+
+- On initial index creation, close an ambiguous SQLite connection and reopen once after checking that the new file and directory are unchanged. Repeated ambiguity still blocks opening.
+- Enable WAL after publishing a new search index so a concurrent reader cannot leave WAL files that interrupt publication.
+- During a concurrent cold start, wait within the open busy timeout for another process or an independent peer worker to finish claim/handoff contention or index publication, without blocking in-process threads on same-PID non-worker activity. Workers also recheck temporary lease links before opening. Incomplete files alone never trigger a wait or cleanup.
+- Report file-backed FTS capability only when the index explicitly confirms availability; unsupported index-policy platforms use scan fallback. Keep regex syntax errors generic, identify the JSON request-body byte limit in HTTP 413 errors, and remove canonical index-directory spellings from degraded diagnostics.
+- Run user regular-expression searches for T3 and file-backed sources in the search worker pool instead of the HTTP event loop, pre-warming an idle worker when the HTTP server starts listening so the first request avoids synchronous worker startup stalls, and let regex jobs hold at most one fewer worker than the pool size so ordinary searches keep a free worker.
+- Harden user regular-expression searches against ReDoS with a static guard for overlapping repetitions that accepts delimiter-separated groups, a worker-side probe pre-filter, a regex-specific worker deadline (5 s by default, independent of the 30 s job timeout), a 32,768-character per-field cap (`regexFieldCapped`; word boundaries at the cutoff are evaluated against the prefix), and streaming T3 row scans. T3 and file-backed search excerpts normalize and redact the full field before clipping the displayed context, including T3 title-only hits.
+- Keep the search workers on the derived index after a configuration reload. A worker reuses its open index only while the index path, its on-disk identity and the protection inputs are unchanged; otherwise it reopens with full validation. A protected path that cannot be resolved now blocks opening the index.
+- Bound queue wait and worker execution separately. A timed-out or disconnected indexed search can finish synchronizing without sending an obsolete reply.
+- When a request aborts or times out, start terminating its worker immediately unless the job was scheduled for inline indexing. The slot stays reserved until termination is confirmed. Reloads keep their separate cancellation grace period.
+- Free the worker of a cancelled indexed search within a short grace period (pool option `cancelGraceMs`, 5 s by default): synchronization stops at its next batch, or the worker is restarted. Committed batches stay and the next search completes the index.
+- Wait out short index locks when opening the derived index (the busy timeout now applies before any locking statement), and retry an open that failed on lock contention, a concurrent first start or a file changing during open instead of disabling the index until restart.
+- Keep other SQLite connections' file locks when a second index instance opens in the same process: the open check no longer opens and closes its own descriptor on the database file.
+- Report search-worker index availability in `/api/health` (`localIndex.workers` with `reporting` and `degraded`); `localIndex.available` is `false` while any worker serves without the index.
+- Require a private index directory: on Linux the derived index opens only when ownership, mode and local filesystem policy are verified. Unsupported index-policy platforms use file-scan fallback; Windows does not enable local FTS until equivalent ACL validation is available. Refusal diagnostics do not expose host paths.
+- Refuse an index connection whose file identity cannot be confirmed at open time with a `connection identity` reason, separately from the derived-schema check.
+- Serve `/api/health` without SQLite work on the request thread: the T3 thread count comes from a snapshot refreshed outside requests (at startup, after T3 searches and when older than 10 s) without waiting on database locks, and is `null` with `healthPending: true` until the first snapshot. An injected local index without `peekStats()` is reported with `healthUnknown: true`.
+- Keep ordinary (non-regex) T3 title search unbounded; the 10,000-row scan bound applies to regex title matching only.
+- Keep archive and T3 project roots readable in the file browser when a nested workspace root is configured. Ancestor roots are hidden only from the root list; access checks use the full root set, which is no wider than in v0.3.2.
+- Omit `created_at`, `updated_at` and `exported_at` from export frontmatter when timestamps are disabled (`--no-timestamps`, `timestamps=0`).
+- Refuse `index rebuild` and `index drop` while another process (such as a running server) has the derived index open, instead of replacing the index underneath it. Processes that use the index do not open it during maintenance and reopen it afterwards.
+- Omit incomplete lines from truncated file previews before returning redacted text.
+- Run the DSH recall hook asynchronously, ignore malformed archive events and redact the detail workspace.
+- Install and smoke-test the release tarball before it is attested or attached.
+
 ## [0.3.3] - 2026-12-05
 
 ### Fixed

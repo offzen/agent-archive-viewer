@@ -33,6 +33,11 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
+          if [[ "$(git cat-file -t "$GITHUB_REF")" != tag ]] ||
+            [[ "$(git rev-parse "$GITHUB_REF^{commit}")" != "$(git rev-parse HEAD)" ]]; then
+            echo "::error::Release requires an annotated tag pointing to the checked-out commit"
+            exit 1
+          fi
           TAG_VER="${GITHUB_REF_NAME#v}"
           PKG_VER="$(node -e 'import fs from "node:fs"; console.log(JSON.parse(fs.readFileSync("./package.json","utf8")).version)')"
           if [[ "$TAG_VER" != "$PKG_VER" ]]; then
@@ -85,7 +90,7 @@ jobs:
           npm pack --ignore-scripts --pack-destination release-dist
           TGZ="$(ls release-dist/agent-archive-viewer-*.tgz)"
           UNPACK_DIR="$(mktemp -d)"
-          tar -xzf "$TGZ" -C "$UNPACK_DIR"
+          tar --no-overwrite-dir -xzf "$TGZ" -C "$UNPACK_DIR"
           test -f "$UNPACK_DIR/package/docs/USER-GUIDE.md"
           test -f "$UNPACK_DIR/package/docs/MANUAL.md"
           test ! -e "$UNPACK_DIR/package/docs/dev"
@@ -93,6 +98,7 @@ jobs:
           VER_OUT="$(node "$UNPACK_DIR/package/bin/archive-viewer.mjs" --version)"
           test "v${VER_OUT}" = "${GITHUB_REF_NAME}"
           rm -rf "$UNPACK_DIR"
+          bash scripts/smoke-release-tarball.sh "$TGZ" "${GITHUB_REF_NAME#v}"
           (cd release-dist && rm -f SHA256SUMS && sha256sum *.tgz > SHA256SUMS)
 
       - name: Attest build provenance (Sigstore / GitHub Attestations)

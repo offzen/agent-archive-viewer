@@ -3,7 +3,6 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { once } from 'node:events';
 import { Worker } from 'node:worker_threads';
 
 import { createArchiveViewerServer } from '../lib/server.mjs';
@@ -40,7 +39,7 @@ async function startServer(opts) {
   };
 }
 
-test('BUG-10.1: cold searches keep health responsive and stop when the HTTP client disconnects', async t => {
+test('BUG-10.1: cold searches keep health responsive and release an indexed reply on disconnect', { skip: process.platform !== 'linux' }, async t => {
   const postMessage = Worker.prototype.postMessage;
   let searchWorker;
   t.mock.method(Worker.prototype, 'postMessage', function (msg) {
@@ -145,9 +144,16 @@ test('BUG-10.1: cold searches keep health responsive and stop when the HTTP clie
           await new Promise(r => setTimeout(r, 15));
         }
         assert.ok(fs.existsSync(enteredFile), `Expected a blocked search on ${endpoint}`);
-        const exited = once(searchWorker, 'exit', { signal: AbortSignal.timeout(3000) });
+        const runningWorker = searchWorker;
         client.abort();
-        await Promise.all([disconnected, exited]);
+        await disconnected;
+        fs.writeFileSync(releaseFile, 'go', 'utf8');
+        const afterDisconnect = await fetch(`${srv.baseUrl}${endpoint}`, { signal: AbortSignal.timeout(3000) });
+        assert.equal(afterDisconnect.status, 200);
+        assert.equal(searchWorker, runningWorker, 'Disconnect must leave the indexing worker reusable');
+        const afterBody = await afterDisconnect.json();
+        const results = afterBody.results?.find(r => r.source === 'markdown') || afterBody;
+        assert.equal(results.total, 1, 'Search remains available after disconnect');
       }
     } finally {
       await new Promise(resolve => srv.server.close(resolve));
@@ -159,7 +165,7 @@ test('BUG-10.1: cold searches keep health responsive and stop when the HTTP clie
   }
 });
 
-test('BUG-10.2: truncation boundary (524,288 UTF-16), stale/missing metadata, cross-scope same ID, and post-cut hits with deduplicated pagination', async () => {
+test('BUG-10.2: truncation boundary (524,288 UTF-16), stale/missing metadata, cross-scope same ID, and post-cut hits with deduplicated pagination', { skip: process.platform !== 'linux' }, async () => {
   const tmp = makeTempDir('aav-bug10-trunc-');
   try {
     const scopeA = path.join(tmp, 'scopeA');
@@ -402,7 +408,7 @@ test('BUG-10: worker search errors propagate back through the real worker messag
   assert.equal(after.total, 1, 'worker pool must remain usable after a search error');
 });
 
-test('BUG-10: server reload rebuilds the index and refuses a configured source database', async () => {
+test('BUG-10: server reload rebuilds the index and refuses a configured source database', { skip: process.platform !== 'linux' }, async () => {
   const tmp = makeTempDir('aav-bug10-reload-');
   const mdDir = path.join(tmp, 'md');
   const t3Db = path.join(tmp, 't3.sqlite');

@@ -378,7 +378,7 @@ test('Audit P2-02: Date filtering executes BEFORE adapter limit truncation acros
   // 2. Cross-source keyword search (`limit=5`, matching all 81 md + 76 t3 docs via local-fts5 & t3 fts5)
   const crossSearch = await (await fetch(`${base}/api/search?q=SharedCorpusToken&limit=5&since=2025-05-01&until=2025-05-10`)).json();
   assert.equal(crossSearch.totalHits, 2);
-  assert.equal(crossSearch.results.find(r => r.source === 'markdown').engine, 'local-fts5');
+  assert.equal(crossSearch.results.find(r => r.source === 'markdown').engine, process.platform === 'linux' ? 'local-fts5' : 'scan');
   assert.equal(crossSearch.results.find(r => r.source === 't3').engine, 'fts5');
 
   // 3. Single-source list & search with tight `limit=3`

@@ -1,6 +1,6 @@
 # Agent Archive Viewer 配置与技术参考手册（Configuration & Reference Manual）
 
-> 适用版本：`v0.3.3`（Node.js `>=22.16.0`，零外部 npm 运行时依赖）
+> 适用版本：`v0.3.4`（Node.js `>=22.16.0`，零外部 npm 运行时依赖）
 > 新手 3 分钟安装启动、SSH 端口转发、Web 界面全功能导览、快捷键与排障 FAQ 请先阅读 **[用户操作手册（USER-GUIDE.md）](USER-GUIDE.md)**。
 
 ---
@@ -143,7 +143,7 @@ node bin/dsh-recall.mjs <session-id> --dsh-root /srv/dsh [--service dsh.service]
 | `--limit <num>` | — | — | CLI `search` 每个数据源返回上限（默认 `20`） |
 | `-o <path>` / `--out <path>` | — | — | `init` / `export` / `mcp link` 输出文件路径（权限强制 `0600`） |
 | `--no-frontmatter` | — | — | `export` 子命令剥离 YAML Frontmatter 元信息头 |
-| `--no-timestamps` | — | — | `export` 子命令剥离会话头部时间与消息时间戳 |
+| `--no-timestamps` | — | — | `export` 子命令剥离会话头部时间、消息时间戳及 frontmatter 中的 `created_at` / `updated_at` / `exported_at` |
 | `--t3-db <path>` | `T3_STATE_DB` | `sources.t3.dbPath` | 自动探测 `~/.t3/userdata/statev2.sqlite` |
 | `--dsh-root <path>` | `DSH_ROOT` | `sources.dsh.root` | DSH 实例根目录（自动挂载 `state/.dsh/session-query.sqlite` 只读 FTS5） |
 | `--dsh-recall <path>` | `RECALL_BIN` | `sources.dsh.recallCmd` | 可选 DSH 冷会话唤醒脚本路径 |
@@ -238,6 +238,9 @@ node bin/dsh-recall.mjs <session-id> --dsh-root /srv/dsh [--service dsh.service]
   - `rebuild` / `reindex`：清理旧派生缓存库并按微批事务重新同步全部已启用文件源（任一源同步或 checkpoint 报错即以非零退出码终止），完成后执行 `PRAGMA wal_checkpoint(TRUNCATE)`；在无并发读取事务持有旧快照时将 `-wal` 截断归零（`walTruncated: true`），若存在活跃读取器则如实报告 `checkpointBusy: true`。
   - `vacuum`：执行 `PRAGMA wal_checkpoint(TRUNCATE)` + `VACUUM` 回收空闲页，并在无并发读锁时截断 `-wal`（若繁忙则报告 `checkpointBusy: true`）。
   - `drop`：校验派生缓存归属后幂等移除派生 `.sqlite` 及其 `-wal` / `-shm` / `.aav-cache-meta` 附属文件。
+  - **运行中拒绝**：`rebuild` / `drop` 先在 `<indexDbPath>.aav-leases/` 中独占取得维护锁；若有其他进程（运行中的服务、搜索 worker 或 CLI 搜索）正持有索引，命令以非零退出码拒绝执行（“in use”），请先停止服务。维护期间其他进程不打开索引并回退扫描，维护结束后自动重新打开。已退出进程遗留的租约与锁视为过期并被清理（同主机 pid 探测；跨主机共享目录不支持）。
+  - **私有索引目录**：派生索引所在目录必须归当前用户所有且权限恰为 `0700`（无组/其他用户权限），否则打开、创建、`rebuild` 与 `drop` 均以 `Refusing …` 原因拒绝，且不在该目录内创建任何文件；本工具自行创建的目录一律为 `0700`。已存在的目录不会被自动 `chmod`，唯一例外是默认缓存目录 `~/.cache/agent-archive-viewer` 本身：当索引直接位于该目录、且它是当前用户所有的真实目录（非符号链接）并带有组/其他用户权限时，会被收紧为 `0700` 并重新核验后再使用。自定义目录、符号链接和他人所有的目录一律不改动，拒绝诊断只给出通用的 0700 修复提示，不回显规范化后的主机路径。macOS 与 Windows 当前禁用本地 FTS 并回退文件扫描；ACL 尚未验证。
+
 
 ### 3.6 容器（Docker）与 Systemd 常驻部署
 
@@ -332,7 +335,7 @@ node bin/dsh-recall.mjs <session-id> --dsh-root /srv/dsh [--service dsh.service]
 | :--- | :--- | :--- |
 | `GET` / `HEAD` | `/healthz` | 极简存活探针（免鉴权，返回 `{ ok, version }`；`HEAD` 返回相同状态码与安全头且响应体为空；`/`、`/index.html`、`/assets/*` 同样支持 `HEAD`） |
 | `POST` | `/api/auth/login` | 校验令牌并写入 `aav_token` Cookie（需 `X-Archive-Viewer-CSRF: 1`） |
-| `GET` / `HEAD` | `/api/health` | 返回版本、`sqliteFts5`（`{ ok, sqlite, fts5, error }`）、`localIndex`（`{ enabled, available, fts5Supported, indexedDocs, lastSyncAt, degradedReason, sources }`，自愈后额外附带脱敏 `lastRecovery`，不暴露宿主机 `dbPath`）、`sources[]`（含单源 `count`、`skippedCount` 与已脱敏 `recentErrors`，`0` 会话目录同样命中 TTL 负缓存）及 `mcp` 状态（`HEAD` 保留相同鉴权与安全头且响应体为空） |
+| `GET` / `HEAD` | `/api/health` | 返回版本、`sqliteFts5`（`{ ok, sqlite, fts5, error }`）、`localIndex`（`{ enabled, available, fts5Supported, indexedDocs, lastSyncAt, degradedReason, sources, workers }`，`workers` 为 `{ reporting, degraded }`，任一搜索 worker 无法打开索引时 `available` 为 `false`；请求线程不执行任何 SQLite 查询：T3 源 `count` 取自请求之外刷新的快照（启动时、T3 搜索后及超过 10 s 时刷新，遇锁不等待），首个快照前为 `null` 并附 `healthPending: true`；注入的本地索引若无 `peekStats()` 则以 `healthUnknown: true` 报告；自愈后额外附带脱敏 `lastRecovery`，不暴露宿主机 `dbPath`）、`sources[]`（含单源 `count`、`skippedCount` 与已脱敏 `recentErrors`，`0` 会话目录同样命中 TTL 负缓存）及 `mcp` 状态（`HEAD` 保留相同鉴权与安全头且响应体为空） |
 | `GET` / `HEAD` | `/api/active-tasks` | 只读聚合声明 `capabilities.activeTasks` 的源中正在执行/排队/等待确认的任务（可选 `?source=<id>` 过滤，未知源返回 `404`；返回 `{ ok, count, activeCount, waitingCount, staleCount, polledAt, hasErrors, errors, items }`） |
 | `GET` | `/api/mcp/onboarding` | 返回脱敏后的本机可复用 MCP 候选列表与一键绑定命令模板 |
 | `GET` | `/api/docs/manual` | 读取内置离线帮助文档（支持 `?doc=guide`、`?doc=manual` 或 `?doc=readme`） |

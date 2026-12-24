@@ -639,7 +639,7 @@ test('Slice 1.3: Web UI supports single-source incremental Load More (with listR
   assert.doesNotMatch(elementsById.get('list').innerHTML, /Stale Delayed Page/);
 });
 
-test('Slice 2.1 & 2.2: LocalSearchIndex micro-batches syncSource, truncates WAL on bulk writes, and self-heals confirmed SQLITE_CORRUPT / SQLITE_NOTADB safely', () => {
+test('Slice 2.1 & 2.2: LocalSearchIndex micro-batches syncSource, truncates WAL on bulk writes, and self-heals confirmed SQLITE_CORRUPT / SQLITE_NOTADB safely', { skip: process.platform !== 'linux' }, () => {
   const tmp = makeTempDir('aav-s2-idx-');
   const mdDir = path.join(tmp, 'md');
   const idxPath = path.join(tmp, 'cache.sqlite');
@@ -670,8 +670,8 @@ test('Slice 2.1 & 2.2: LocalSearchIndex micro-batches syncSource, truncates WAL 
 
     // 2. Confirmed SQLITE_NOTADB / SQLITE_CORRUPT self-healing rebuilds clean v3 DB without permanent degradation
     fs.writeFileSync(idxPath, 'NOT A VALID SQLITE DATABASE HEADER CORRUPT PAYLOAD!!!!', 'utf8');
-    fs.writeFileSync(`${idxPath}-wal`, 'stale-wal-bytes', 'utf8');
-    fs.writeFileSync(`${idxPath}-shm`, 'stale-shm-bytes', 'utf8');
+    fs.writeFileSync(`${idxPath}-wal`, 'stale-wal-bytes', { encoding: 'utf8', mode: 0o600 });
+    fs.writeFileSync(`${idxPath}-shm`, 'stale-shm-bytes', { encoding: 'utf8', mode: 0o600 });
 
     idx = createLocalSearchIndex({ dbPath: idxPath });
     const mdHealed = createMarkdownAdapter({ dirs: [mdDir], ttlMs: 0, localIndex: idx });
@@ -704,7 +704,32 @@ test('Slice 2.1 & 2.2: LocalSearchIndex micro-batches syncSource, truncates WAL 
   }
 });
 
-test('Slice 2.3: CLI `archive-viewer index <status|rebuild|reindex|vacuum|drop>` works and enforces hard redline against source/foreign DBs', () => {
+test('Rev6 persisted stats survive a fresh reader without resync', { skip: process.platform !== 'linux' }, () => {
+  const tmp = makeTempDir('aav-persist-');
+  try {
+    const mdDir = path.join(tmp, 'md');
+    const idxPath = path.join(tmp, 'derived-index.sqlite');
+    fs.mkdirSync(mdDir);
+    fs.writeFileSync(path.join(mdDir, 'one.md'), '# One\n\nPersistSeed551\n');
+    // A fresh admitted reader, without any sync, must recover the persisted values.
+    const written = JSON.parse(execFileSync(process.execPath, [
+      CLI_BIN, 'index', 'reindex', '--md-dir', mdDir, '--index-db', idxPath, '--no-auto-discover', '--json',
+    ], { encoding: 'utf8' }));
+    assert.ok(typeof written.lastSyncAt === 'string' && written.lastSyncAt.length > 0);
+    const persisted = JSON.parse(execFileSync(process.execPath, ['--input-type=module', '-e', `
+      import { createLocalSearchIndex } from './lib/core/local-index.mjs';
+      const index = createLocalSearchIndex({ dbPath: process.argv[1], protectedPaths: process.argv.slice(2) });
+      try { console.log(JSON.stringify(index.stats())); } finally { index.close(); }
+    `, idxPath, mdDir], { cwd: ROOT, encoding: 'utf8' }));
+    assert.equal(persisted.available, true);
+    assert.equal(persisted.indexedDocs, 1);
+    assert.equal(persisted.lastSyncAt, written.lastSyncAt);
+  } finally {
+    cleanTempDir(tmp);
+  }
+});
+
+test('Slice 2.3: CLI `archive-viewer index <status|rebuild|reindex|vacuum|drop>` works and enforces hard redline against source/foreign DBs', { skip: process.platform !== 'linux' }, () => {
   const tmp = makeTempDir('aav-s2-cli-');
   const mdDir = path.join(tmp, 'md');
   const idxPath = path.join(tmp, 'derived-index.sqlite');
@@ -747,7 +772,7 @@ test('Slice 2.3: CLI `archive-viewer index <status|rebuild|reindex|vacuum|drop>`
     assert.equal(reindexRun.status, 0, reindexRun.stderr);
     assert.equal(JSON.parse(reindexRun.stdout).ok, true);
 
-    // 2. status across fresh CLI invocation preserves persisted lastSyncAt
+    // 2. Metadata-only status cannot report persisted statistics.
     const stRun = spawnSync(
       process.execPath,
       [CLI_BIN, 'index', 'status', '--index-db', idxPath, '--no-auto-discover', '--json'],
@@ -758,9 +783,11 @@ test('Slice 2.3: CLI `archive-viewer index <status|rebuild|reindex|vacuum|drop>`
     assert.equal(stJson.ok, true);
     assert.ok(stJson.dbBytes > 0);
     assert.equal(typeof stJson.walBytes, 'number');
-    assert.equal(stJson.indexedDocs, 1);
+    assert.equal(stJson.indexedDocs, null);
+    assert.equal(stJson.statisticsAvailable, false);
+    assert.equal(stJson.statisticsReason, 'statistics-unavailable-zero-write');
     assert.equal(stJson.fts5Supported, true);
-    assert.ok(typeof stJson.lastSyncAt === 'string' && stJson.lastSyncAt.length > 0, 'lastSyncAt must persist across CLI runs');
+    assert.equal(stJson.lastSyncAt, null);
     assert.equal(stJson.degradedReason, null);
 
     // 3. vacuum
@@ -987,7 +1014,7 @@ test('Slice 3: HTTP param parity & query redaction, HEAD probes, 0-session TTL n
       [CLI_BIN, 'doctor', '--strict', '--md-dir', emptyMdDir, '--index-db', path.join(tmp, 'ok-idx.sqlite'), '--no-auto-discover'],
       { encoding: 'utf8' },
     );
-    assert.equal(docStrictOk.status, 0, docStrictOk.stderr);
+    assert.equal(docStrictOk.status, process.platform === 'linux' ? 0 : 1, docStrictOk.stderr);
 
     const docProbeFail = spawnSync(
       process.execPath,

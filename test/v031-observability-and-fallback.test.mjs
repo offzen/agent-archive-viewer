@@ -24,6 +24,8 @@ import { createArchiveViewerServer } from '../lib/server.mjs';
 
 const ROOT = path.resolve(fileURLToPath(new URL('..', import.meta.url)));
 const CLI_BIN = path.join(ROOT, 'bin', 'archive-viewer.mjs');
+const localFtsEngine = process.platform === 'linux' ? 'local-fts5' : 'scan';
+const localLikeEngine = process.platform === 'linux' ? 'local-like' : 'scan';
 
 function makeTempDir(prefix) {
   return fs.mkdtempSync(path.join(os.tmpdir(), prefix));
@@ -174,9 +176,13 @@ test('P0-2: CLI search supports --json (with hits & 0 hits) and reports 0-hit no
     assert.equal(docJson.sqliteFts5.ok, true);
     assert.equal(docJson.sqliteFts5.fts5, true);
     assert.equal(docJson.localIndex.enabled, true);
-    assert.equal(docJson.localIndex.available, true);
+    assert.equal(docJson.localIndex.available, process.platform === 'linux');
     assert.equal(docJson.localIndex.fts5Supported, true);
-    assert.equal(docJson.localIndex.degradedReason, null);
+    if (process.platform === 'linux') {
+      assert.equal(docJson.localIndex.degradedReason, null);
+    } else {
+      assert.match(docJson.localIndex.degradedReason, /Refusing acl-not-verified/);
+    }
   } finally {
     fs.rmSync(tmp, { recursive: true, force: true });
   }
@@ -244,7 +250,7 @@ test('P0-3: malformed/schema-mismatched JSONL files are skipped with diagnostics
     assert.equal(body.ok, true);
     assert.equal(body.sqliteFts5.fts5, true);
     assert.equal(body.localIndex.enabled, true);
-    assert.equal(body.localIndex.available, true);
+    assert.equal(body.localIndex.available, process.platform === 'linux');
     assert.equal('dbPath' in body.localIndex, false, '/api/health must not expose host dbPath');
     const claudeHealth = body.sources.find(s => s.id === 'claude');
     assert.equal(claudeHealth.skippedCount, 1);
@@ -341,10 +347,10 @@ test('v0.3.1 review hardening: null/non-string JSONL safety, sidechain silent fi
     const idx = createLocalSearchIndex({ dbPath: path.join(tmp, 'unicode-idx.sqlite') });
     const md = createMarkdownAdapter({ dirs: [unicodeMdDir], localIndex: idx });
     const uniFts = md.searchSessions({ q: 'UnicodeScopeNeedle42' });
-    assert.equal(uniFts.engine, 'local-fts5', 'Unicode root query must execute via local-fts5');
+    assert.equal(uniFts.engine, localFtsEngine, 'Unicode root query must use the available local index or scan fallback');
     assert.equal(uniFts.items.length, 1, 'FTS5 search must match under supplementary Unicode root');
     const uniLike = md.searchSessions({ q: 'xy' });
-    assert.equal(uniLike.engine, 'local-like', 'short Unicode root query must execute via local-like');
+    assert.equal(uniLike.engine, localLikeEngine, 'short Unicode root query must use the available local index or scan fallback');
     assert.equal(uniLike.items.length, 1, 'short-query LIKE must match under supplementary Unicode root');
     idx.close();
 
@@ -560,7 +566,7 @@ function createSpaTestHarness({ initialSearch = '', fetchHandler, lang = 'en-US'
   };
 }
 
-test('Finding #1 (P1): concurrent syncSource resolves live fts_rowid inside BEGIN IMMEDIATE and never deletes reused FTS rows', () => {
+test('Finding #1 (P1): concurrent syncSource resolves live fts_rowid inside BEGIN IMMEDIATE and never deletes reused FTS rows', { skip: process.platform !== 'linux' }, () => {
   const tmp = makeTempDir('aav-f1-concurrency-');
   const claudeRoot = path.join(tmp, 'claude');
   const mdRoot = path.join(tmp, 'md');
@@ -723,7 +729,7 @@ test('Finding #1 (P1): concurrent syncSource resolves live fts_rowid inside BEGI
   }
 });
 
-test('Restored older backup file updates SQLite index & Gemini uses filesystem st.mtimeMs cache fingerprint', () => {
+test('Restored older backup file updates SQLite index & Gemini uses filesystem st.mtimeMs cache fingerprint', { skip: process.platform !== 'linux' }, () => {
   const tmp = makeTempDir('aav-restore-gem-mtime-');
   const mdDir = path.join(tmp, 'md');
   const gemDir = path.join(tmp, 'gemini', 'proj', 'chats');
@@ -946,7 +952,7 @@ test('Finding #2 (P1) & Finding #5 (P2): malformed OpenCode timestamps never cra
   }
 });
 
-test('Finding #3 (P2): upgrading legacy v0.3.0 / pre-v3 SQLite cache rebuilds truncated surrogate-pair Unicode records cleanly', () => {
+test('Finding #3 (P2): scan past legacy surrogate truncation and persist independent fresh rows', { skip: process.platform !== 'linux' }, () => {
   const tmp = makeTempDir('aav-f3-unicode-trunc-');
   const mdDir = path.join(tmp, 'md');
   fs.mkdirSync(mdDir, { recursive: true });
@@ -1012,38 +1018,42 @@ test('Finding #3 (P2): upgrading legacy v0.3.0 / pre-v3 SQLite cache rebuilds tr
   seedPreV3Db(v030Db, false);
   seedPreV3Db(v2Db, true);
 
-  let idx1 = null;
-  let idx2 = null;
-  let idx2Second = null;
   try {
-    idx1 = createLocalSearchIndex({ dbPath: v030Db });
-    const md1 = createMarkdownAdapter({ dirs: [mdDir], ttlMs: 0, localIndex: idx1 });
-    const res1 = md1.searchSessions({ q: 'TailUnicodeUpgradeNeedle909' });
-    assert.equal(res1.items.length, 1, 'Upgraded v0.3.0 DB must find tail token past surrogate-pair truncation boundary');
-
-    idx2 = createLocalSearchIndex({ dbPath: v2Db });
-    const md2 = createMarkdownAdapter({ dirs: [mdDir], ttlMs: 0, localIndex: idx2 });
-    const res2 = md2.searchSessions({ q: 'TailUnicodeUpgradeNeedle909' });
-    assert.equal(res2.items.length, 1, 'Upgraded pre-v3 DB must re-index false truncated=0 surrogate-pair row');
-
-    // Verify PRAGMA user_version reaches 3 and a second opener does NOT wipe rebuilt v3 rows
-    for (const dbFile of [v030Db, v2Db]) {
-      const chk = new DatabaseSync(dbFile, { readOnly: true });
-      const uv = Number(chk.prepare('PRAGMA user_version').get()?.user_version || 0);
-      chk.close();
-      assert.equal(uv, 3, 'Upgraded SQLite index must record PRAGMA user_version = 3');
+    for (const dbPath of [v030Db, v2Db]) {
+      fs.chmodSync(dbPath, 0o600);
+      const bytes = fs.readFileSync(dbPath);
+      const before = fs.statSync(dbPath, { bigint: true });
+      const names = fs.readdirSync(tmp).sort();
+      for (let attempt = 0; attempt < 2; attempt++) {
+        const index = createLocalSearchIndex({ dbPath });
+        try {
+          const md = createMarkdownAdapter({ dirs: [mdDir], ttlMs: 0, localIndex: index });
+          const hit = md.searchSessions({ q: 'TailUnicodeUpgradeNeedle909' });
+          assert.equal(hit.engine, 'scan');
+          assert.equal(hit.items.length, 1);
+          assert.equal(index.isAvailable(), false);
+        } finally { index.close(); }
+        assert.deepEqual(fs.readdirSync(tmp).sort(), names);
+        assert.deepEqual(fs.readFileSync(dbPath), bytes);
+        const after = fs.statSync(dbPath, { bigint: true });
+        for (const key of ['dev', 'ino', 'mode', 'ctimeNs']) assert.equal(after[key], before[key]);
+      }
     }
-    idx2Second = createLocalSearchIndex({ dbPath: v2Db });
-    assert.equal(idx2Second.stats().indexedDocs, 1, 'Second opener must observe user_version = 3 and preserve rebuilt v3 rows');
+    const reader = createLocalSearchIndex({ dbPath: refDbPath });
+    try {
+      assert.equal(reader.stats().indexedDocs, 1);
+      const md = createMarkdownAdapter({ dirs: [mdDir], ttlMs: 0, localIndex: reader });
+      assert.equal(md.searchSessions({ q: 'TailUnicodeUpgradeNeedle909' }).items.length, 1);
+    } finally { reader.close(); }
+    const chk = new DatabaseSync(refDbPath, { readOnly: true });
+    try { assert.equal(chk.prepare('PRAGMA user_version').get().user_version, 3); }
+    finally { chk.close(); }
   } finally {
-    if (idx2Second) idx2Second.close();
-    if (idx1) idx1.close();
-    if (idx2) idx2.close();
     fs.rmSync(tmp, { recursive: true, force: true, maxRetries: 3, retryDelay: 50 });
   }
 });
 
-test('Finding #4 (P2): runtime searchSource error marks stats().available false, propagates indexFallback, and updates Web UI zero-hit hint + health', async () => {
+test('Finding #4 (P2): runtime searchSource error marks stats().available false, propagates indexFallback, and updates Web UI zero-hit hint + health', { skip: process.platform !== 'linux' }, async () => {
   const tmp = makeTempDir('aav-f4-runtime-fallback-');
   const mdDir = path.join(tmp, 'md');
   const idxPath = path.join(tmp, 'runtime.sqlite');

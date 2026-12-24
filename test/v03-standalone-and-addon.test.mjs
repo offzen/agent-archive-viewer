@@ -252,7 +252,7 @@ rl.on('line', line => {
   assert.match(badProbe.remediation, /mcp scan/);
 });
 
-test('v0.3 Built-in Local FTS5: DSH session-query.sqlite MATCH-first search & incremental LocalSearchIndex', t => {
+test('v0.3 Built-in Local FTS5: DSH session-query.sqlite MATCH-first search & incremental LocalSearchIndex', { skip: process.platform !== 'linux' }, t => {
   const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'aav-v03-fts-'));
   let ftsIdx = null;
   t.after(() => {
@@ -328,6 +328,7 @@ test('v0.3 Built-in Local FTS5: DSH session-query.sqlite MATCH-first search & in
   fs.writeFileSync(noteB, '# Ephemeral Note\n\nTemporary scratch file to be deleted.\n');
 
   const md = createMarkdownAdapter({ dirs: [mdDir], ttlMs: 0, localIndex });
+  assert.equal(localIndex.isAvailable(), true);
   assert.equal(md.capabilities.fts, true);
 
   // >=3 char CJK uses `local-fts5` (trigram + BM25)

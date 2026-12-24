@@ -237,7 +237,11 @@ button.recall { background: rgba(45,212,191,.14); border-color: rgba(45,212,191,
   gap: 7px;
 }
 .side-pane { display: flex; flex-direction: column; flex: 1; min-height: 0; }
-.group-bar { display: flex; gap: 5px; padding: 7px 10px; border-bottom: 1px solid var(--border); flex-wrap: wrap; max-height: 92px; overflow-y: auto; }
+.group-bar { display: flex; gap: 5px; padding: 7px 10px; flex-wrap: wrap; max-height: 184px; overflow-y: auto; flex-shrink: 0; }
+.group-bar:empty { display: none; }
+.group-bar:empty + .group-resizer { display: none; }
+.group-resizer { height: 5px; cursor: row-resize; background: var(--border); flex-shrink: 0; transition: background .12s; touch-action: none; }
+.group-resizer:hover, .group-resizer:focus-visible, .group-resizer.dragging { background: var(--accent); outline: none; }
 .pill { font-size: 11.5px; padding: 2px 8px; border-radius: 999px; background: var(--badge); color: var(--muted); cursor: pointer; border: 1px solid transparent; }
 .pill.active { background: var(--accent-bg); color: var(--accent); border-color: var(--accent); }
 .pill.hot { background: rgba(34,197,94,.15); color: var(--hot); }

@@ -15,6 +15,9 @@
   const ACTIVE_COLLAPSED_KEY = 'aav_active_collapsed_v1';
   const EXPORT_OPTS_KEY = 'aav_export_opts_v1';
   const HIDE_SETTLED_KEY = 'aav_hide_settled_v1';
+  const GROUP_BAR_MAX_H_KEY = 'aav_group_bar_max_h_v1';
+  const DEFAULT_GROUP_BAR_MAX_H = 184;
+  const MIN_GROUP_BAR_MAX_H = 48;
   const MCP_STANDBY_DELAYS_MS = [1500, 3000, 6000];
 
   const state = {
@@ -63,6 +66,14 @@
   let fileBrowser = null;
   let filesInitialized = false;
   let listReqSeq = 0;
+  let listRequest = null;
+
+  function beginListRequest() {
+    listRequest?.abort();
+    listRequest = typeof AbortController === 'function' ? new AbortController() : null;
+    return listRequest ? { signal: listRequest.signal } : undefined;
+  }
+
   let mainViewReqSeq = 0;
   let renderedSessionViewSeq = 0;
   let groupReqSeq = 0;
@@ -1146,6 +1157,7 @@
       srcId = '__addon__';
     }
     listReqSeq++;
+    listRequest?.abort();
     groupReqSeq++;
     state.activeSource = srcId;
     state.group = '';
@@ -1582,7 +1594,7 @@
 
     st.textContent = t('loading');
     try {
-      const r = await apiFetch('/api/search?' + params.toString());
+      const r = await apiFetch('/api/search?' + params.toString(), beginListRequest());
       const data = await readApiJson(r);
       if (seq !== listReqSeq || state.activeSource !== '__all__') return;
       const allResults = data.results || [];
@@ -1592,6 +1604,7 @@
       const unsupportedNames = unsupported.map(u => u.label || u.source);
       const anyMetadataOnly = allResults.some(g => g.metadataOnly);
       const anyTruncated = Boolean(data.truncated) || allResults.some(g => g.truncated);
+      const anyRegexFieldCapped = Boolean(data.regexFieldCapped) || allResults.some(g => g.regexFieldCapped);
       const usedIndexedScan = Boolean(
         state.q && !state.regex && allResults.some(g => g.engine === 'scan' && !NON_LOCAL_INDEX_SOURCES.has(g.source)),
       );
@@ -1614,6 +1627,7 @@
       if (failed.length) statusTxt += t('statusPartialError', { n: failed.length });
       if (unsupportedNames.length) statusTxt += t('statusRegexSkipped', { sources: unsupportedNames.join(', ') });
       if (runtimeFallback) statusTxt += t('statusIndexFallback');
+      if (anyRegexFieldCapped) statusTxt += t('statusRegexFieldCapped');
       if (anyTruncated) statusTxt += t('statusTruncated');
       st.textContent = statusTxt;
 
@@ -1658,7 +1672,10 @@
               unsupportedSources: unsupportedNames,
             })
           : '';
-        listEl.innerHTML = `<div class="empty">${esc(state.q ? t('noResults') : t('noSessions'))}</div>` + diagHtml + nudgeHtml;
+        const zeroRegexCapHtml = anyRegexFieldCapped
+          ? `<div class="aav-scan-cap-note" role="status">${esc(t('regexFieldCappedZeroNote'))}</div>`
+          : '';
+        listEl.innerHTML = `<div class="empty">${esc(state.q ? t('noResults') : t('noSessions'))}</div>` + diagHtml + zeroRegexCapHtml + nudgeHtml;
         bindNudgeButtons(listEl);
         return;
       }
@@ -1729,7 +1746,7 @@
 
     if (!append) st.textContent = t('loading');
     try {
-      const r = await apiFetch(`/api/sources/${encodeURIComponent(src.id)}/sessions?` + params.toString());
+      const r = await apiFetch(`/api/sources/${encodeURIComponent(src.id)}/sessions?` + params.toString(), beginListRequest());
       const data = await readApiJson(r);
       if (seq !== listReqSeq || state.activeSource !== src.id) return;
       const pageItems = data.items || [];
@@ -1778,6 +1795,7 @@
             ? t('statusListPaged', { shown: items.length, total: state.listTotal })
             : t('statusList', { n: items.length }));
       if (runtimeFallback) statusTxt += t('statusIndexFallback');
+      if (data.regexFieldCapped) statusTxt += t('statusRegexFieldCapped');
       if (data.truncated) statusTxt += t('statusTruncated');
       st.textContent = statusTxt;
 
@@ -1796,7 +1814,10 @@
         const zeroScanCapHtml = data.truncated
           ? `<div class="aav-scan-cap-note" role="status">${esc(t('scanCapZeroNote'))}</div>`
           : '';
-        listEl.innerHTML = `<div class="empty">${esc(isSearch ? t('noResults') : t('noSessions'))}</div>` + diagHtml + zeroScanCapHtml + nudgeHtml;
+        const zeroRegexCapHtml = data.regexFieldCapped
+          ? `<div class="aav-scan-cap-note" role="status">${esc(t('regexFieldCappedZeroNote'))}</div>`
+          : '';
+        listEl.innerHTML = `<div class="empty">${esc(isSearch ? t('noResults') : t('noSessions'))}</div>` + diagHtml + zeroScanCapHtml + zeroRegexCapHtml + nudgeHtml;
         bindNudgeButtons(listEl);
         return;
       }
@@ -3132,6 +3153,122 @@
   bindKeyboardActivate($('outlineList'), '.aav-outline-item');
   bindKeyboardActivate($('messages'), 'tr[data-cidx]');
   bindKeyboardActivate($('activeTasksList'), '[data-active-task-id]');
+
+  function initGroupResizer() {
+    const bar = $('groupBar');
+    const resizer = $('groupResizer');
+    const pane = $('paneSessions');
+    if (!bar || !resizer || !pane) return;
+
+    const RESERVED_LIST_H = 100;
+    function getMaxGroupBarH() {
+      const paneH = typeof pane.getBoundingClientRect === 'function' ? pane.getBoundingClientRect().height : 0;
+      if (!(paneH > 0)) return 600;
+      const statusEl = $('statusLine');
+      const statusH = typeof statusEl?.getBoundingClientRect === 'function' ? statusEl.getBoundingClientRect().height : 28;
+      const resizerH = typeof resizer.getBoundingClientRect === 'function' ? resizer.getBoundingClientRect().height : 5;
+      const byRatio = Math.floor(paneH * 0.72);
+      const byReserve = Math.floor(paneH - statusH - resizerH - RESERVED_LIST_H);
+      return Math.max(MIN_GROUP_BAR_MAX_H, Math.min(byRatio, byReserve));
+    }
+
+    function applyHeight(px, persist = false) {
+      const maxH = getMaxGroupBarH();
+      const clamped = Math.max(MIN_GROUP_BAR_MAX_H, Math.min(maxH, Math.round(px)));
+      bar.style.maxHeight = `${clamped}px`;
+      resizer.setAttribute('aria-valuemax', String(maxH));
+      resizer.setAttribute('aria-valuenow', String(clamped));
+      if (persist) {
+        try { localStorage.setItem(GROUP_BAR_MAX_H_KEY, String(clamped)); } catch {}
+      }
+    }
+
+    function syncGroupBarHeight() {
+      let target = DEFAULT_GROUP_BAR_MAX_H;
+      try {
+        const saved = Number(localStorage.getItem(GROUP_BAR_MAX_H_KEY));
+        if (Number.isFinite(saved) && saved >= MIN_GROUP_BAR_MAX_H) target = saved;
+      } catch {}
+      applyHeight(target, false);
+    }
+
+    function resetHeight() {
+      try { localStorage.removeItem(GROUP_BAR_MAX_H_KEY); } catch {}
+      applyHeight(DEFAULT_GROUP_BAR_MAX_H, false);
+    }
+
+    syncGroupBarHeight();
+
+    let activePointerId = null;
+    let startY = 0;
+    let startH = DEFAULT_GROUP_BAR_MAX_H;
+
+    resizer.addEventListener('pointerdown', ev => {
+      if (ev.button !== undefined && ev.button !== 0) return;
+      if (activePointerId !== null) return;
+      ev.preventDefault();
+      activePointerId = ev.pointerId ?? 0;
+      startY = ev.clientY;
+      startH = (typeof bar.getBoundingClientRect === 'function' ? bar.getBoundingClientRect().height : 0) || DEFAULT_GROUP_BAR_MAX_H;
+      resizer.classList.add('dragging');
+      try { resizer.setPointerCapture?.(activePointerId); } catch {}
+      document.body.style.cursor = 'row-resize';
+    });
+
+    const dragTarget = typeof global.addEventListener === 'function' ? global : document;
+    dragTarget?.addEventListener?.('pointermove', ev => {
+      if (activePointerId === null) return;
+      if (ev.pointerId !== undefined && ev.pointerId !== activePointerId) return;
+      applyHeight(startH + (ev.clientY - startY), false);
+    });
+
+    function stopDrag(ev) {
+      if (activePointerId === null) return;
+      if (ev?.pointerId !== undefined && ev.pointerId !== activePointerId) return;
+      try { resizer.releasePointerCapture?.(activePointerId); } catch {}
+      activePointerId = null;
+      resizer.classList.remove('dragging');
+      document.body.style.cursor = '';
+      const parsed = parseFloat(bar.style.maxHeight);
+      if (Number.isFinite(parsed) && parsed >= MIN_GROUP_BAR_MAX_H) {
+        applyHeight(parsed, true);
+      }
+    }
+
+    dragTarget?.addEventListener?.('pointerup', stopDrag);
+    dragTarget?.addEventListener?.('pointercancel', stopDrag);
+    resizer.addEventListener('lostpointercapture', stopDrag);
+    dragTarget?.addEventListener?.('resize', syncGroupBarHeight);
+    if (typeof global.ResizeObserver === 'function') {
+      const ro = new global.ResizeObserver(() => syncGroupBarHeight());
+      ro.observe(pane);
+      const statusEl = $('statusLine');
+      if (statusEl) ro.observe(statusEl);
+    }
+
+    resizer.addEventListener('dblclick', resetHeight);
+    resizer.addEventListener('keydown', ev => {
+      const cur = parseFloat(bar.style.maxHeight) || (typeof bar.getBoundingClientRect === 'function' ? bar.getBoundingClientRect().height : 0) || DEFAULT_GROUP_BAR_MAX_H;
+      const step = ev.shiftKey ? 48 : 16;
+      if (ev.key === 'ArrowUp') {
+        ev.preventDefault();
+        applyHeight(cur - step, true);
+      } else if (ev.key === 'ArrowDown') {
+        ev.preventDefault();
+        applyHeight(cur + step, true);
+      } else if (ev.key === 'Home') {
+        ev.preventDefault();
+        applyHeight(MIN_GROUP_BAR_MAX_H, true);
+      } else if (ev.key === 'End') {
+        ev.preventDefault();
+        applyHeight(getMaxGroupBarH(), true);
+      } else if (ev.key === 'Enter' || ev.key === ' ') {
+        ev.preventDefault();
+        resetHeight();
+      }
+    });
+  }
+  initGroupResizer();
 
   $('activeTasksToggle')?.addEventListener('click', () => {
     state.activePanelCollapsed = !state.activePanelCollapsed;

@@ -573,7 +573,7 @@ test('Viewer DOM surfaces & date-range filter render browser local time end-to-e
   assert.match(exportedMd, /## \*\*assistant\*\* \(2026-12-02 19:35:08\+05:30\)/);
 });
 
-test('Markdown frontmatter bare YYYY-MM-DD dates stay date-only in negative-offset browsers and refresh via extractor_version:markdown = 2', async t => {
+test('Markdown frontmatter bare YYYY-MM-DD dates stay date-only in negative-offset browsers and refresh via extractor_version:markdown = 2', { skip: process.platform !== 'linux' }, async t => {
   const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'aav-md-baredates-'));
   let idx = null;
   t.after(() => {
