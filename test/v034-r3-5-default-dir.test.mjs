@@ -80,7 +80,9 @@ linuxIndexTest('R3.5.2: a symlinked default cache directory is refused and its t
   assert.equal(fs.existsSync(path.join(real, 'index.db')), false);
 });
 
-linuxIndexTest('R3.5.3: a default cache directory owned by another user is refused and left unchanged', { skip: !isRoot && 'needs root to chown' }, async t => {
+test('R3.5.3: a default cache directory owned by another user is refused and left unchanged', {
+  skip: process.platform !== 'linux' ? 'linux only' : (!isRoot ? 'needs root to chown' : false),
+}, async t => {
   const home = tmpDir(t, 'aav-r3-5-3-');
   const dotCache = path.join(home, '.cache');
   const cacheDir = path.join(dotCache, 'agent-archive-viewer');

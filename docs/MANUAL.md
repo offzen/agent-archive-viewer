@@ -220,13 +220,13 @@ node bin/dsh-recall.mjs <session-id> --dsh-root /srv/dsh [--service dsh.service]
     ]
   }
   ```
-  - 当本地索引在运行时发生回退时，对应源的 `results[]` 条目会额外附带 `indexFallback: true` 与脱敏后的 `degradedReason`；不支持 `--regex` 的已激活源返回 `engine: "unsupported"` 并记录在 `excludedSources` 数组中。注意：正则每字段最多匹配 `32,768` 个 UTF-16 码元，但现行 CLI `search --json` 投影**不**透传 `regexFieldCapped`（该字段仅由 HTTP `/api/search` 返回）。
+  - 当本地索引在运行时发生回退时，对应源的 `results[]` 条目会额外附带 `indexFallback: true` 与脱敏后的 `degradedReason`；不支持 `--regex` 的已激活源返回 `engine: "unsupported"` 并记录在 `excludedSources` 数组中。注意：正则每字段最多匹配 `32,768` 个 UTF-16 码元，但现行 CLI `search --json` 投影**不**透传 `regexFieldCapped`（该字段由 HTTP `/api/search` 及单源 `/api/sources/:id/sessions` 返回）。
   - **参数校验失败响应 JSON**（携带 `--json` 时传入非法参数或非法正则）：输出 `{ "ok": false, "error": "<已脱敏错误说明>" }`（未知 `--source` / `ARCHIVE_VIEWER_ONLY` 仅报告未识别数量与合法源列表，绝不原样回显环境变量值）。
 - **退出码（Exit Code）语义**：
   - **`0`**：检索正常完成（包括至少 1 个支持该查询模式的源成功完成检索且命中数为 `0` 的普通零命中场景）。
   - **`1`**：运行期/数据源不可用错误（`--only` / `--source` 指定的源全部不可用、所有参与检索的源运行失败，或启用 `--regex` 时所有已激活数据源均因不支持正则被排除，`ok: false`）。
   - **`2`**：命令行用法或参数校验错误（缺少 `<query>`、未知选项、非法的 `--role` / `--limit` / `--since` / `--until` / `--port` / `--source` / `ARCHIVE_VIEWER_ONLY` / `MCP_ARGS_JSON` / `MCP_HEADERS_JSON`，或语法错误/存在 ReDoS 风险的 `--regex` 表达式）。
-  - **`3`**：索引目录策略或维护占用拒绝（`EINDEXDIRPOLICY` / `EINDEXMAINT`，例如相对路径、权限不合规、跨平台 ACL 未验证、旧 v3 缓存拒绝或活跃进程占用索引锁）。
+  - **`3`**：索引维护命令（`index rebuild|reindex|drop|vacuum`）的目录策略或维护占用拒绝（`EINDEXDIRPOLICY` / `EINDEXMAINT`，例如相对路径、权限不合规、跨平台 ACL 未验证、旧 v3 缓存拒绝或活跃进程占用索引锁）。`index status` 通常仍返回退出码 `0`，仅在元数据错误时返回 `1`。
 
 ### 3.5 本地索引维护 CLI（`index`）、`doctor` 退出码与运行期守卫
 
@@ -247,12 +247,13 @@ node bin/dsh-recall.mjs <session-id> --dsh-root /srv/dsh [--service dsh.service]
     | 相对路径或包含 `.`、`..` 的原始路径 | 拒绝（`path-not-absolute` / `path-has-dotdot`，退出码 `3`） |
     | `~/.cache` 等祖先目录为当前用户所有的 `0775`（常见于 `umask 0002`） | 拒绝（`writable-directory`，退出码 `3`） |
     | `~/.cache` 等祖先目录为合规的 `0755` | 祖先目录权限检查可通过 |
-    | 索引直属目录 | 必须归当前用户所有且权限恰为 `0700` |
+    | 索引直属目录 | 必须归当前用户所有且权限恰为 `0700`（直属目录本身不得为符号链接） |
+    | 祖先目录路径中的合规符号链接 | 允许（前提是解析后的目录与祖先满足权限与归属要求，且索引文件本身及直属目录不是符号链接） |
     | 默认直属目录 `~/.cache/agent-archive-viewer` 已有 `0755`（非符号链接、当前用户所有） | 仅 `init` 或 `rebuild` 会收紧至 `0700` 并复核 |
-    | 自定义宽权限目录 / 符号链接 / 他人所有目录 | 拒绝，不自动修改 |
+    | 自定义宽权限目录 / 直属目录或索引文件为符号链接 / 他人所有目录 | 拒绝，不自动修改 |
     | macOS / Windows | 本地派生 FTS 禁用（`acl-not-verified`），回退文件扫描 |
 
-    拒绝诊断只给出通用的 0700 修复提示，不回显规范化后的主机路径。
+    拒绝诊断对 `private-directory-required (0700)` / `cannot-restrict-directory (0700)` 给出通用的 `0700` 修复提示，其余拒绝返回对应脱敏修复建议，均不回显规范化后的主机路径。
 
 
 ### 3.6 容器（Docker）与 Systemd 常驻部署
@@ -295,9 +296,9 @@ node bin/dsh-recall.mjs <session-id> --dsh-root /srv/dsh [--service dsh.service]
 
 ### 4.2 v0.3.4 变更
 
-- **双阶段超时与取消回收**：普通 worker 搜索任务默认执行超时为 **`30s`**，正则任务独立默认 **`5s`**，排队等待与 worker 执行分别计时。双 worker 模式下启动预热仅覆盖普通 `search` 角色，`regex` worker 按需创建。程序化池选项 `cancelGraceMs` 默认 **`5s`**；内联索引任务取消后在当前批边界尝试停止，宽限期到点时发起强制终止，槽位须待确认终止后才释放。配置热重载（`invalidate()`）会使排队及在途搜索失效并返回 `FILE_SEARCH_INVALIDATED` / HTTP `409`。
-- **正则字段截断（`regexFieldCapped`）**：每个正则匹配字段最多扫描前 **`32,768` 个 UTF-16 码元**（字段尾部可能存在未检查命中，边界处词界按前缀判定）；HTTP `/api/search` 返回 `regexFieldCapped: true` 且前端在零命中时也会提示，CLI `search --json` 暂未透传该字段。
-- **超时响应差异**：单源搜索超时可返回 HTTP `504`（`FILE_SEARCH_TIMEOUT` / `REGEX_TIMEOUT`）；跨源 `/api/search` 对单源 worker 错误可保留 HTTP `200`，通过 `errors[]`、`hasErrors: true` 与单源 `statusCode` 表达。
+- **双阶段超时与取消回收**：HTTP 文件源普通 worker 搜索任务默认执行超时为 **`30s`**，正则任务独立默认 **`5s`**，排队等待与 worker 执行分别计时（CLI `search` 直接调用适配器，不经该 worker 池）。双 worker 模式下启动预热仅覆盖普通 `search` 角色，`regex` worker 按需创建。程序化池选项 `cancelGraceMs` 默认 **`5s`**；内联索引任务取消后在当前批边界尝试停止，宽限期到点时发起强制终止，槽位须待确认终止后才释放。配置热重载（`invalidate()`）会使排队及在途文件搜索失效，被失效的单源请求返回 `FILE_SEARCH_INVALIDATED` / HTTP `409`（跨源 `/api/search` 通过 HTTP `200` + `errors[]` 表达）。
+- **正则字段截断（`regexFieldCapped`）**：每个正则匹配字段最多扫描前 **`32,768` 个 UTF-16 码元**（字段尾部可能存在未检查命中，边界处词界按前缀判定）；HTTP `/api/search` 与单源 `/api/sources/:id/sessions` 均会透传 `regexFieldCapped: true`（前端在零命中时也会提示），CLI `search --json` 暂未透传该字段。
+- **超时与队列过载响应差异**：单源搜索超时可返回 HTTP `504`（`FILE_SEARCH_TIMEOUT` / `REGEX_TIMEOUT`）；跨源 `/api/search` 对多数单源 worker 错误保留 HTTP `200`，通过 `errors[]`、`hasErrors: true` 与单源 `statusCode` 表达（但 `FILE_SEARCH_OVERLOADED` 会重新抛出，返回 HTTP `503`）。
 - **JSON 请求体上限**：`readJsonBody()` 默认限制 JSON 请求体为 **`32,768` 字节**，超限返回 HTTP `413`（与 DSH `.v4.jsonl.zstd` 归档解压 `64 MiB` 上限分属不同入口）。
 - **T3 健康快照刷新**：请求线程不执行 SQLite 查询，`refreshHealth()` 通过 `setImmediate()` 延后调度；普通非正则搜索完成后按 `2s` 新鲜度触发后台刷新，健康检查遇到超过 `10s` 的旧快照触发刷新（正则 worker 搜索不经过普通搜索刷新分支）。
 
@@ -360,15 +361,15 @@ node bin/dsh-recall.mjs <session-id> --dsh-root /srv/dsh [--service dsh.service]
 | `GET` / `HEAD` | `/api/active-tasks` | 只读聚合声明 `capabilities.activeTasks` 的源中正在执行/排队/等待确认的任务（可选 `?source=<id>` 过滤，未知源返回 `404`；返回 `{ ok, count, activeCount, waitingCount, staleCount, polledAt, hasErrors, errors, items }`） |
 | `GET` | `/api/mcp/onboarding` | 返回脱敏后的本机可复用 MCP 候选列表与一键绑定命令模板 |
 | `GET` | `/api/docs/manual` | 读取内置离线帮助文档（支持 `?doc=guide`、`?doc=manual` 或 `?doc=readme`） |
-| `POST` | `/api/admin/reload` | 重新读取启动时指定的配置文件，热刷新数据源、本地索引与 MCP 桥接（保留当前监听 `host`/`port`，需 CSRF 头，JSON 请求体上限 `32,768` 字节超限返回 `413`）；使旧队列和活动文件搜索失效并返回 `FILE_SEARCH_INVALIDATED` / `409` |
+| `POST` | `/api/admin/reload` | 重新读取启动时指定的配置文件，热刷新数据源、本地索引与 MCP 桥接（保留当前监听 `host`/`port`，需 CSRF 头，不读取 JSON 请求体）；使旧队列和活动文件搜索失效，被失效的单源请求返回 `FILE_SEARCH_INVALIDATED` / `409`（跨源 `/api/search` 以 `200` + `errors[]` 表达） |
 | `GET` | `/api/sources` | 返回已激活数据源列表与能力声明 |
-| `GET` | `/api/search` | 跨全部已激活数据源并行搜索（支持 `q`（响应 `query` 字段经 `redactText(q)` 脱敏）、`role`（仅 `user`/`assistant`）、`since` / `until`（`YYYY-MM-DD` 或 ISO 时间）、`exclude_settled` / `excludeSettled`（`1\|0\|true\|false\|yes\|no`，仅转发给声明 `capabilities.settledFilter` 的源，无该能力的源安全忽略）、`limit`（正整数）、`offset`（非负整数，默认 `0`）——非法 `role`/`since`/`until`/`limit`/`offset`/`exclude_settled` 或不安全 `regex` 一律返回 HTTP `400` `{ ok: false, error }`；若正则触发每字段 `32,768` UTF-16 码元截断则返回 `regexFieldCapped: true`；跨源请求对单源 worker 错误或超时保留 HTTP `200` 并通过 `errors[]`/`hasErrors`/单源 `statusCode`（如 `504`）报告；单源条目附带 `truncated`、`unscannedMatches`（截断源已翻至末页时为 `true`）及可选 `totalIsLowerBound: true`；不支持正则的源返回 `engine: "unsupported"`；本地索引运行时回退附带 `indexFallback: true` 与脱敏 `degradedReason`） |
+| `GET` | `/api/search` | 跨全部已激活数据源并行搜索（支持 `q`（响应 `query` 字段经 `redactText(q)` 脱敏）、`role`（仅 `user`/`assistant`）、`since` / `until`（`YYYY-MM-DD` 或 ISO 时间）、`exclude_settled` / `excludeSettled`（`1\|0\|true\|false\|yes\|no`，仅转发给声明 `capabilities.settledFilter` 的源，无该能力的源安全忽略）、`limit`（正整数）、`offset`（非负整数，默认 `0`）——非法 `role`/`since`/`until`/`limit`/`offset`/`exclude_settled` 或不安全 `regex` 一律返回 HTTP `400` `{ ok: false, error }`；若正则触发每字段 `32,768` UTF-16 码元截断则返回 `regexFieldCapped: true`；跨源请求对多数单源 worker 错误或超时保留 HTTP `200` 并通过 `errors[]`/`hasErrors`/单源 `statusCode`（如 `504`）报告，队列满触发的 `FILE_SEARCH_OVERLOADED` 会重新抛出并返回 HTTP `503`；单源条目附带 `truncated`、`unscannedMatches`（截断源已翻至末页时为 `true`）及可选 `totalIsLowerBound: true`；不支持正则的源返回 `engine: "unsupported"`；本地索引运行时回退附带 `indexFallback: true` 与脱敏 `degradedReason`） |
 | `GET` | `/api/sources/:id/groups` | 获取指定数据源的分组统计（支持 `?exclude_settled=1\|0\|true\|false\|yes\|no` / `excludeSettled`，非法布尔值返回 HTTP `400`；声明 `settledFilter` 的源在过滤后自动隐藏全为已结案会话的项目胶囊以保证 `sum(groups) === All`） |
-| `GET` | `/api/sources/:id/sessions` | 列出或检索单源会话（支持 `q`、`group`、`role`、`regex`、`since`、`until`、`exclude_settled` / `excludeSettled`（`1\|0\|true\|false\|yes\|no`）、`limit`（默认 `100`，上限 `500`）与 `offset`（默认 `0`）；非法 `role`/`since`/`until`/`limit`/`offset`/`exclude_settled` 返回 HTTP `400`；单源超时可返回 `504`；T3 会话输出 `settled`/`settledAt`/`lastMessageAt`，列表与标题回退按 `lastMessageAt DESC` 排序与日期过滤，消息正文命中按匹配消息时间过滤并按相关度/消息时间排序；响应含 `{ offset, limit, total, hasMore, items, truncated, unscannedMatches }`，截断时额外附带 `totalIsLowerBound: true`，底层按确定性唯一二级键排序杜绝同时间戳跨页重漏行） |
+| `GET` | `/api/sources/:id/sessions` | 列出或检索单源会话（支持 `q`、`group`、`role`、`regex`、`since`、`until`、`exclude_settled` / `excludeSettled`（`1\|0\|true\|false\|yes\|no`）、`limit`（默认 `100`，上限 `500`）与 `offset`（默认 `0`）；非法 `role`/`since`/`until`/`limit`/`offset`/`exclude_settled` 返回 HTTP `400`；单源超时可返回 `504`，被热重载失效返回 `409`（`FILE_SEARCH_INVALIDATED`），队列满返回 `503`（`FILE_SEARCH_OVERLOADED`）；正则触发每字段 `32,768` UTF-16 码元截断时透传 `regexFieldCapped: true`；T3 会话输出 `settled`/`settledAt`/`lastMessageAt`，列表与标题回退按 `lastMessageAt DESC` 排序与日期过滤，消息正文命中按匹配消息时间过滤并按相关度/消息时间排序；响应含 `{ offset, limit, total, hasMore, items, truncated, unscannedMatches }`，截断时额外附带 `totalIsLowerBound: true`，底层按确定性唯一二级键排序杜绝同时间戳跨页重漏行） |
 | `GET` | `/api/sources/:id/sessions/:sid` | 读取单条会话完整消息（已脱敏；DSH v4 归档缺失 `zstd` 返回 `503`，解压超 `64 MiB` 返回 `413`，损坏流返回无宿主路径泄露的 `500`） |
 | `GET` | `/api/sources/:id/sessions/:sid/export.md` | 下载脱敏 Markdown 导出文件（不进行浏览器时区换算：仅将消息时间戳首个 `T` 分隔符替换为空格、首个 `Z` 替换为 ` UTC` 而不改变数值与显式偏移以利跨环境复现，Web SPA 则统一按浏览器本地时区渲染并在悬停时附带原始 `UTC` 对照；支持 `?frontmatter=1\|0\|true\|false\|yes\|no` / `includeFrontmatter` 与 `?timestamps=1\|0\|true\|false\|yes\|no` / `includeTimestamps`；非法布尔值返回 HTTP `400`） |
 | `POST` | `/api/sources/:id/recall` | 触发 DSH 冷会话唤醒钩子（需 CSRF 头，JSON 请求体上限 `32,768` 字节超限返回 `413`） |
-| `GET` | `/api/fs/roots` | 获取经展示裁剪后的工作区根目录列表（当配置嵌套工作区根时隐藏其严格上级根；此列表仅用于 UI 展示，不能用于判定完整授权范围——其他 `/api/fs/*` 接口仍使用完整授权根集合） |
+| `GET` | `/api/fs/roots` | 获取经展示裁剪后的工作区根目录列表（当配置嵌套工作区根时，仅隐藏其**非显式配置**的严格上级根，显式配置根始终保留；此列表仅用于 UI 展示，不能用于判定完整授权范围——其他 `/api/fs/*` 接口仍使用完整授权根集合） |
 | `GET` | `/api/fs/tree?path=...&filter=...` | 浏览目录或递归按文件名片段过滤 |
 | `GET` | `/api/fs/file?path=...` | 安全读取单个文本/代码/Markdown/Diff 文件元信息与内容 |
 | `GET` | `/api/fs/raw?path=...` | 安全读取白名单目录内图片/SVG 原始字节（SVG 强制 `sandbox` CSP） |
