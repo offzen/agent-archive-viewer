@@ -33,8 +33,9 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          if [[ "$(git cat-file -t "$GITHUB_REF")" != tag ]] ||
-            [[ "$(git rev-parse "$GITHUB_REF^{commit}")" != "$(git rev-parse HEAD)" ]]; then
+          git fetch --no-tags origin "+${GITHUB_REF}:refs/verify-tag"
+          if [[ "$(git cat-file -t refs/verify-tag)" != tag ]] ||
+            [[ "$(git rev-parse 'refs/verify-tag^{commit}')" != "$(git rev-parse HEAD)" ]]; then
             echo "::error::Release requires an annotated tag pointing to the checked-out commit"
             exit 1
           fi
