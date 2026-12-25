@@ -2,6 +2,13 @@
 
 All notable changes to `agent-archive-viewer` are documented in this file.
 
+## [0.3.5] - 2026-12-25
+
+### Fixed
+
+- Fix `.github/workflows/release.yml` preflight tag check: fetch the remote tag ref directly into `refs/verify-tag` (`git fetch --no-tags origin "+${GITHUB_REF}:refs/verify-tag"`) before checking `git cat-file -t` and target commit, avoiding a false negative after `actions/checkout@v4` overwrites the local tag ref with the peeled commit SHA.
+- Supersedes the unpublished `v0.3.4` tag (kept immutable by repository tag protection rules) with the exact same runtime, security, and documentation changes documented under `[0.3.4]` below.
+
 ## [0.3.4] - 2026-12-24
 
 ### Added
