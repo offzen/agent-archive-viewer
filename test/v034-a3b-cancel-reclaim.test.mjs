@@ -111,6 +111,8 @@ test('A3b.2: an interrupted synchronization leaves a consistent index and comple
   await first;
 
   const full = await pool.search('markdown', { q: NEEDLE, limit: 500 });
+  assert.equal(full.engine, 'local-fts5',
+    `expected local-fts5 engine (no scan fallback): engine=${full.engine} indexFallback=${full.indexFallback} degradedReason=${full.degradedReason}`);
   assert.equal(full.total, DOCS, `every matching document must be found after the interrupted sync: total=${full.total}`);
   await pool.close();
 
