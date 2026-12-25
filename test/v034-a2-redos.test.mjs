@@ -10,7 +10,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 
-import { compileUserRegex } from '../lib/core/query-utils.mjs';
+import { assertRegexFastOnProbes, compileUserRegex } from '../lib/core/query-utils.mjs';
 import { createFileSearchWorkerPool } from '../lib/sources/file-search-worker.mjs';
 import { createArchiveViewerServer } from '../lib/server.mjs';
 
@@ -397,5 +397,38 @@ test('A2.3 default: regex jobs have a 5000 ms deadline', async t => {
   } finally {
     controller.abort(aborted);
     await job;
+  }
+});
+
+test('A2.10: bounded alternating, 3-digit nested, and alternation-tail ReDoS patterns are rejected quickly without harming valid regexes', () => {
+  // Exact repeat counts starting with `1` (>=10, e.g. `{100}`) must be caught by the static guard
+  // before reaching assertRegexFastOnProbes (which would hang on `(a?){100}a{100}Q`).
+  for (const pat of ['(a?){100}a{100}Q', '(a?){10}a{10}Q']) {
+    assert.throws(
+      () => compileUserRegex(pat, 'i'),
+      err => err.statusCode === 400 && /Unsafe regular expression/i.test(err.message),
+      `static guard must reject ${pat}`,
+    );
+  }
+
+  // Alternating bounded-repeat and alternation-tail patterns must be rejected promptly by the probe pre-filter
+  // (or static guard) instead of passing silently to a 5s worker timeout.
+  for (const pat of ['(?:ab){1,1000}(?:ab){1,1000}Q', '(a|b)*a(a|b){20}Q']) {
+    const start = performance.now();
+    assert.throws(
+      () => assertRegexFastOnProbes(compileUserRegex(pat, 'i'), pat),
+      err => err.statusCode === 400 && (err.code === 'REGEX_UNSAFE' || /Unsafe regular expression/i.test(err.message)),
+      `guard/probe must reject ${pat}`,
+    );
+    const dt = performance.now() - start;
+    assert.ok(dt < 2000, `rejecting ${pat} took ${dt.toFixed(0)}ms`);
+  }
+
+  // Legitimate regexes (including `{1}` non-repeating group and short bounded repeats) must remain accepted.
+  for (const pat of ['(a?){1}a{1}Q', '(?:ab){1,10}', '(?:foo){2,4}bar', 'error:\\s+\\d+', '[A-Za-z0-9_-]{3,20}']) {
+    assert.doesNotThrow(
+      () => assertRegexFastOnProbes(compileUserRegex(pat, 'i'), pat),
+      `must accept legitimate pattern ${pat}`,
+    );
   }
 });

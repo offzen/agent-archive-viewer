@@ -11,6 +11,7 @@ import path from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 
 import { createArchiveViewerServer } from '../lib/server.mjs';
+import { createFileSearchWorkerPool } from '../lib/sources/file-search-worker.mjs';
 
 // `.*` against a long line with no `zzqq` is quadratic in V8 (about 1.3s per 32 KiB
 // line on a 2026 x86 host). It passes the v0.3.3 nested-quantifier guard.
@@ -230,4 +231,47 @@ test('A1.3: concurrent slow regex jobs leave capacity for an ordinary search', a
     assert.ok(r.ms < REQUEST_BUDGET_MS, `regex request took ${r.ms.toFixed(0)}ms`);
     assert.ok(SLOW_STATUSES.includes(r.status), `unexpected status ${r.status}`);
   }
+});
+
+test('A1.4: saturating the regex queue does not fail ordinary searches with 503 FILE_SEARCH_OVERLOADED', async t => {
+  const tmp = makeTempDir('aav-a1-qiso-');
+  const mdDir = path.join(tmp, 'md');
+  writeSlowMarkdown(mdDir, 2);
+  const config = {
+    onlySources: ['markdown'],
+    indexDbPath: path.join(tmp, 'index.sqlite'),
+    sources: { markdown: { dirs: [mdDir] } },
+  };
+  const pool = createFileSearchWorkerPool({ getConfig: () => config, maxWorkers: 2, regexTimeoutMs: 2500 });
+  const flood = [];
+  t.after(async () => {
+    await pool.close();
+    await Promise.allSettled(flood);
+    fs.rmSync(tmp, { recursive: true, force: true, maxRetries: 3, retryDelay: 50 });
+  });
+
+  // Warm the catalog and derived index so the ordinary search checks admission/queueing only.
+  const warm = await pool.search('markdown', { q: 'A1FairnessNeedleOmega42' });
+  assert.match(JSON.stringify(warm.items), /Fast Needle/);
+
+  // Submit enough slow regex jobs to saturate both the active regex worker and the entire shared/regex queue.
+  for (let i = 0; i < 70; i++) {
+    flood.push(pool.search('markdown', { q: SLOW_PATTERN, regex: true }).then(
+      () => ({ ok: true }),
+      err => ({ ok: false, code: err?.code, statusCode: err?.statusCode }),
+    ));
+  }
+  await new Promise(resolve => setTimeout(resolve, 100));
+
+  // Ordinary search must still be admitted and succeed (never 503 FILE_SEARCH_OVERLOADED).
+  const start = performance.now();
+  const ordinary = await pool.search('markdown', { q: 'A1FairnessNeedleOmega42' });
+  const ordinaryMs = performance.now() - start;
+  assert.match(JSON.stringify(ordinary.items), /Fast Needle/);
+  assert.ok(ordinaryMs < 1500, `ordinary search waited ${ordinaryMs.toFixed(0)}ms behind flooded regex queue`);
+
+  await pool.close();
+  const settled = await Promise.all(flood);
+  const overloaded = settled.filter(r => r.code === 'FILE_SEARCH_OVERLOADED' && r.statusCode === 503);
+  assert.ok(overloaded.length > 0, 'regex flood must saturate the regex queue and trigger FILE_SEARCH_OVERLOADED for excess regex jobs');
 });

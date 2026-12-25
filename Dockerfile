@@ -1,5 +1,9 @@
 FROM node:24-slim
 
+# /home/node/.cache/agent-archive-viewer (0700) enables local derived FTS only when the
+# container root (/) and every ancestor directory pass walkIndexPath admission policy
+# (supported Linux filesystems: ext2/3/4, xfs, btrfs, tmpfs, f2fs, zfs, bcachefs).
+# Under Docker overlay2 (0x794c7630), searches default to scan-only even with an ext4 mount here.
 RUN apt-get update && apt-get install -y --no-install-recommends zstd ca-certificates \
     && rm -rf /var/lib/apt/lists/* \
     && mkdir -p /home/node/.cache/agent-archive-viewer \

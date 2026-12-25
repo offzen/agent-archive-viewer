@@ -252,13 +252,14 @@ node bin/dsh-recall.mjs <session-id> --dsh-root /srv/dsh [--service dsh.service]
     | 默认直属目录 `~/.cache/agent-archive-viewer` 已有 `0755`（无符号链接跳转、当前用户所有） | 仅 `init` 或 `rebuild` 会收紧至 `0700` 并复核 |
     | 自定义宽权限目录 / 经符号链接到达的宽权限目录 / 索引文件（及附属文件）为符号链接 / 他人所有目录或符号链接 | 拒绝，不自动修改（宽权限目录经符号链接到达时严禁自动收紧） |
     | macOS / Windows | 本地派生 FTS 禁用（`acl-not-verified`），回退文件扫描 |
+    | Linux 文件系统白名单（`walkIndexPath` 从 `/` 起逐级校验） | 仅放行 7 种本地文件系统：`ext2/3/4`（`0xef53`）、`xfs`（`0x58465342`）、`btrfs`（`0x9123683e`）、`tmpfs`（`0x01021994`）、`f2fs`（`0xf2f52010`）、`zfs`（`0x2fc12fc1`）、`bcachefs`（`0xca451a4e`）；Docker `overlay2`（`0x794c7630`）下 `/` 即被拒绝并默认回退 scan-only（即使在 `/home/node/.cache/agent-archive-viewer` 挂载 `ext4` 卷亦被拒） |
 
     拒绝诊断对 `private-directory-required (0700)` / `cannot-restrict-directory (0700)` 给出通用的 `0700` 修复提示，其余拒绝返回对应脱敏修复建议，均不回显规范化后的主机路径。
 
 
 ### 3.6 容器（Docker）与 Systemd 常驻部署
 
-- **Docker 容器运行**（`Dockerfile` 默认以非特权 `USER node` 运行、内置 `/healthz` `HEALTHCHECK`，并设置 `ENV HOST=0.0.0.0`；按非回环强制鉴权策略，必须提供 `ARCHIVE_VIEWER_TOKEN`）：
+- **Docker 容器运行**（`Dockerfile` 默认以非特权 `USER node` 运行、内置 `/healthz` `HEALTHCHECK`，并设置 `ENV HOST=0.0.0.0`；按非回环强制鉴权策略，必须提供 `ARCHIVE_VIEWER_TOKEN`；注意在默认 Docker `overlay2`（`0x794c7630`）根文件系统下，`walkIndexPath` 从 `/` 起检会被拒绝，因此即使向 `/home/node/.cache/agent-archive-viewer`（`0700`）挂载 `ext4` 卷也默认回退 scan-only，仅在根文件系统与全部祖先均属于上述 7 种受支持 Linux 文件系统且通过权限准入时启用本地 FTS）：
   ```bash
   docker build -t agent-archive-viewer .
   docker run --rm -p 127.0.0.1:3080:3080 \
@@ -296,7 +297,7 @@ node bin/dsh-recall.mjs <session-id> --dsh-root /srv/dsh [--service dsh.service]
 
 ### 4.2 v0.3.4 变更
 
-- **双阶段超时与取消回收**：HTTP 文件源普通 worker 搜索任务默认执行超时为 **`30s`**，正则任务独立默认 **`5s`**，排队等待与 worker 执行分别计时（CLI `search` 直接调用适配器，不经该 worker 池）。双 worker 模式下启动预热仅覆盖普通 `search` 角色，`regex` worker 按需创建。程序化池选项 `cancelGraceMs` 默认 **`5s`**；内联索引任务取消后在当前批边界尝试停止，宽限期到点时发起强制终止，槽位须待确认终止后才释放。配置热重载（`invalidate()`）会使排队及在途文件搜索失效，被失效的单源请求返回 `FILE_SEARCH_INVALIDATED` / HTTP `409`（跨源 `/api/search` 通过 HTTP `200` + `errors[]` 表达）。
+- **双阶段超时与取消回收**：HTTP 文件源普通 worker 搜索任务默认执行超时为 **`30s`**，正则任务独立默认 **`5s`**，排队等待与 worker 执行分别计时（CLI `search` 直接调用适配器，不经该 worker 池）。正则排队单独限流为最多 **`16`** 项（普通搜索保留独立 **`64`** 项队列上限），防止慢正则灌满队列触发普通搜索 `503 FILE_SEARCH_OVERLOADED`。双 worker 模式下启动预热仅覆盖普通 `search` 角色，`regex` worker 按需创建。程序化池选项 `cancelGraceMs` 默认 **`5s`**；内联索引任务取消后在当前批边界尝试停止，宽限期到点时发起强制终止，槽位须待确认终止后才释放。配置热重载（`invalidate()`）会使排队及在途文件搜索失效，被失效的单源请求返回 `FILE_SEARCH_INVALIDATED` / HTTP `409`（跨源 `/api/search` 通过 HTTP `200` + `errors[]` 表达）。
 - **正则字段截断（`regexFieldCapped`）**：每个正则匹配字段最多扫描前 **`32,768` 个 UTF-16 码元**（字段尾部可能存在未检查命中，边界处词界按前缀判定）；HTTP `/api/search` 与单源 `/api/sources/:id/sessions` 均会透传 `regexFieldCapped: true`（前端在零命中时也会提示），CLI `search --json` 暂未透传该字段。
 - **超时与队列过载响应差异**：单源搜索超时可返回 HTTP `504`（`FILE_SEARCH_TIMEOUT` / `REGEX_TIMEOUT`）；跨源 `/api/search` 对多数单源 worker 错误保留 HTTP `200`，通过 `errors[]`、`hasErrors: true` 与单源 `statusCode` 表达（但 `FILE_SEARCH_OVERLOADED` 会重新抛出，返回 HTTP `503`）。
 - **JSON 请求体上限**：`readJsonBody()` 默认限制 JSON 请求体为 **`32,768` 字节**，超限返回 HTTP `413`（与 DSH `.v4.jsonl.zstd` 归档解压 `64 MiB` 上限分属不同入口）。
