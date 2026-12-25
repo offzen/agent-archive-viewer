@@ -403,7 +403,7 @@ test('A2.3 default: regex jobs have a 5000 ms deadline', async t => {
 test('A2.10: bounded alternating, 3-digit nested, and alternation-tail ReDoS patterns are rejected quickly without harming valid regexes', () => {
   // Exact repeat counts starting with `1` (>=10, e.g. `{100}`) must be caught by the static guard
   // before reaching assertRegexFastOnProbes (which would hang on `(a?){100}a{100}Q`).
-  for (const pat of ['(a?){100}a{100}Q', '(a?){10}a{10}Q']) {
+  for (const pat of ['(a?){100}a{100}Q', '(a?){10}a{10}Q', '(?:a{1,2}){10}Q', '((?:a){1,2}){10}Q']) {
     assert.throws(
       () => compileUserRegex(pat, 'i'),
       err => err.statusCode === 400 && /Unsafe regular expression/i.test(err.message),
@@ -424,11 +424,26 @@ test('A2.10: bounded alternating, 3-digit nested, and alternation-tail ReDoS pat
     assert.ok(dt < 2000, `rejecting ${pat} took ${dt.toFixed(0)}ms`);
   }
 
-  // Legitimate regexes (including `{1}` non-repeating group and short bounded repeats) must remain accepted.
-  for (const pat of ['(a?){1}a{1}Q', '(?:ab){1,10}', '(?:foo){2,4}bar', 'error:\\s+\\d+', '[A-Za-z0-9_-]{3,20}']) {
+  // Legitimate regexes (including fixed inner repeats, whitespace before `{10}`, `{1}` non-repeating group,
+  // and short bounded repeats) must remain accepted.
+  for (const pat of [
+    '(a?){1}a{1}Q',
+    '(?:ab){1,10}',
+    '(?:foo){2,4}bar',
+    '^(?:[0-9]{2}-){10}$',
+    '^(?:a+) {10}$',
+    '((?:a){2}){10}',
+    'error:\\s+\\d+',
+    '[A-Za-z0-9_-]{3,20}',
+  ]) {
     assert.doesNotThrow(
       () => assertRegexFastOnProbes(compileUserRegex(pat, 'i'), pat),
       `must accept legitimate pattern ${pat}`,
     );
   }
+
+  // Probe inputs must never exceed the documented 1024 UTF-16 code-unit cap even for 3-char units.
+  const seenProbeLengths = [];
+  assertRegexFastOnProbes({ test(str) { seenProbeLengths.push(str.length); return false; } }, '(?:foo){2,4}bar');
+  assert.ok(seenProbeLengths.length > 0 && Math.max(...seenProbeLengths) <= 1024, `probe exceeded 1024: ${Math.max(...seenProbeLengths)}`);
 });

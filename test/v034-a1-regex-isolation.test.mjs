@@ -254,18 +254,20 @@ test('A1.4: saturating the regex queue does not fail ordinary searches with 503 
   const warm = await pool.search('markdown', { q: 'A1FairnessNeedleOmega42' });
   assert.match(JSON.stringify(warm.items), /Fast Needle/);
 
-  // Submit enough slow regex jobs to saturate both the active regex worker and the entire shared/regex queue.
+  // Submit 70 slow regex jobs and the ordinary search in the same synchronous burst:
+  // with maxWorkers=2 (1 active regex worker) and MAX_REGEX_QUEUE=16, 53 regex jobs must
+  // reject immediately with 503 FILE_SEARCH_OVERLOADED while the ordinary search is admitted.
   for (let i = 0; i < 70; i++) {
     flood.push(pool.search('markdown', { q: SLOW_PATTERN, regex: true }).then(
       () => ({ ok: true }),
       err => ({ ok: false, code: err?.code, statusCode: err?.statusCode }),
     ));
   }
-  await new Promise(resolve => setTimeout(resolve, 100));
+  const start = performance.now();
+  const ordinaryPromise = pool.search('markdown', { q: 'A1FairnessNeedleOmega42' });
 
   // Ordinary search must still be admitted and succeed (never 503 FILE_SEARCH_OVERLOADED).
-  const start = performance.now();
-  const ordinary = await pool.search('markdown', { q: 'A1FairnessNeedleOmega42' });
+  const ordinary = await ordinaryPromise;
   const ordinaryMs = performance.now() - start;
   assert.match(JSON.stringify(ordinary.items), /Fast Needle/);
   assert.ok(ordinaryMs < 1500, `ordinary search waited ${ordinaryMs.toFixed(0)}ms behind flooded regex queue`);
@@ -273,5 +275,5 @@ test('A1.4: saturating the regex queue does not fail ordinary searches with 503 
   await pool.close();
   const settled = await Promise.all(flood);
   const overloaded = settled.filter(r => r.code === 'FILE_SEARCH_OVERLOADED' && r.statusCode === 503);
-  assert.ok(overloaded.length > 0, 'regex flood must saturate the regex queue and trigger FILE_SEARCH_OVERLOADED for excess regex jobs');
+  assert.equal(overloaded.length, 53, 'regex flood must allow 1 active + 16 queued regex jobs and reject 53 with FILE_SEARCH_OVERLOADED');
 });
