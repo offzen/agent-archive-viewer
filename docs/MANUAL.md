@@ -1,6 +1,6 @@
 # Agent Archive Viewer 配置与技术参考手册（Configuration & Reference Manual）
 
-> 适用版本：`v0.3.5`（Node.js `>=22.16.0`，零外部 npm 运行时依赖）
+> 适用版本：`v0.3.6`（Node.js `>=22.16.0`，零外部 npm 运行时依赖）
 > 新手 3 分钟安装启动、SSH 端口转发、Web 界面全功能导览、快捷键与排障 FAQ 请先阅读 **[用户操作手册（USER-GUIDE.md）](USER-GUIDE.md)**。
 
 ---

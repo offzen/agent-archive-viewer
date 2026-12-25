@@ -2,6 +2,20 @@
 
 All notable changes to `agent-archive-viewer` are documented in this file.
 
+## [0.3.6] - 2026-12-25
+
+### Fixed
+
+- Fix `lib/core/redact.mjs` idempotency when an unclosed quoted secret collides on the same line with a subsequent quoted or scheme-prefixed key (`inlinePlan` now extends the prior quoted span when `prev.quote && start < prev.end`, preserving quote balance without leaving unclosed `[REDACTED]` fragments that mutate on a second pass). Add `test/v036-redact-boundaries.test.mjs` covering nested escaped quotes (odd/even backslash runs), unclosed quotes, overlapping/mixed JSON + CLI keys, offset mapping, and linear-time scaling.
+- Harden `.github/workflows/release.yml`:
+  - Bind the public `release` job to the `public-release` GitHub Environment (gated to `offzen/agent-archive-viewer` with `private == false`), and split private release-candidate tarball verification into a separate read-only `package-rc` job with no environment requirement.
+  - Verify same-SHA `main` `ci.yml` status in `preflight` (all 4 required jobs must be `completed`/`success` on `push` to `main` for the exact tag commit) to avoid duplicate macOS runner queueing; fail closed on unverified public tags, fall back to `./.github/workflows/ci.yml` if the Actions API is unavailable, and keep private RC rehearsal runnable without skipping gates.
+  - Confirm `git rev-parse HEAD` matches `GITHUB_SHA` alongside the annotated tag verification against `refs/verify-tag`.
+
+### Release History Note
+
+- Both `v0.3.4` and `v0.3.5` are occupied, **unpublished immutable tags** preserved under repository tag protection rules (neither produced a public GitHub Release). `v0.3.6` carries forward the `[0.3.4]` and `[0.3.5]` entries below along with the fixes listed above.
+
 ## [0.3.5] - 2026-12-25
 
 ### Fixed

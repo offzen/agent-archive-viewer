@@ -2,7 +2,7 @@
 
 [![License](https://img.shields.io/badge/License-Apache--2.0-C21325)](LICENSE)
 [![CI](https://github.com/offzen/agent-archive-viewer/actions/workflows/ci.yml/badge.svg)](https://github.com/offzen/agent-archive-viewer/actions/workflows/ci.yml)
-[![Version](https://img.shields.io/badge/Version-v0.3.5-blue)](CHANGELOG.md)
+[![Version](https://img.shields.io/badge/Version-v0.3.6-blue)](CHANGELOG.md)
 [![Node](https://img.shields.io/badge/Node-%3E%3D22.16.0-success)](package.json)
 [![Dependencies](https://img.shields.io/badge/Dependencies-0-brightgreen)](package.json)
 
@@ -22,6 +22,12 @@ Zero-dependency, local-first Web workbench and CLI for browsing and full-text se
 - **Security by Default**:
   - Loopback-only (`127.0.0.1`) by default; non-loopback binds (including Docker `HOST=0.0.0.0`) require `--auth-token` / `ARCHIVE_VIEWER_TOKEN` (`timingSafeEqual` + `HttpOnly; SameSite=Strict` cookies with automatic `Secure` over HTTPS);
   - Strict `Content-Security-Policy` (`script-src 'self'`), Host-header DNS rebinding guard on loopback, CSRF/Origin guard on `POST`, `realpath` root sandbox, broad-root guard (never exposes `/` or `$HOME`), synchronized client/server path-aware sensitive denylist (blocks `*.local.json`, `.mcp.json`, `claude_desktop_config.json`, `.kube/config`, `.aws/credentials`, `.docker/config.json`, `.ssh/*`, `service-account*.json`, `.env*`, `.npmrc`, `.git-credentials`, `*.tfvars`, shell histories, and SSH/TLS keys; allows safe `.env.example` / `*.sample` templates), and unified linear-time secret redaction across transcripts, titles, JSON/YAML configs, Markdown exports, and MCP tool responses.
+
+## Changes in v0.3.6
+
+- Hardens `lib/core/redact.mjs` idempotency on same-line unclosed quoted secrets overlapping later quoted or scheme-prefixed keys, with new boundary regression tests (`test/v036-redact-boundaries.test.mjs`).
+- Binds the public `release` job in `.github/workflows/release.yml` to the `public-release` GitHub Environment, splits private RC packaging into `package-rc`, and checks same-SHA `main` CI results in `preflight` to avoid duplicate macOS runner queueing.
+- Note: `v0.3.4` and `v0.3.5` remain occupied, unpublished immutable tags (no public GitHub Release was published for either).
 
 ## Changes in v0.3.5
 
