@@ -116,6 +116,9 @@ test('A3b.2: an interrupted synchronization leaves a consistent index and comple
   assert.equal(full.total, DOCS, `every matching document must be found after the interrupted sync: total=${full.total}`);
   await pool.close();
 
+  const leftovers = fs.readdirSync(path.dirname(config.indexDbPath))
+    .filter(name => name.endsWith('.creating'));
+  assert.deepEqual(leftovers, [], 'cold recovery must remove staging files');
   const db = new DatabaseSync(config.indexDbPath, { readOnly: true });
   try {
     const meta = db.prepare("SELECT count(*) AS n FROM index_meta WHERE source = 'markdown'").get().n;
