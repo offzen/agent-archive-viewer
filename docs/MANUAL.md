@@ -142,7 +142,7 @@ node bin/dsh-recall.mjs <session-id> --dsh-root /srv/dsh [--service dsh.service]
 | `--until <YYYY-MM-DD>` | — | — | CLI `search` 结束日期/ISO 时间过滤（闭区间；非法日期以退出码 `2` 报错拒绝） |
 | `--limit <num>` | — | — | CLI `search` 每个数据源返回上限（默认 `20`） |
 | `-o <path>` / `--out <path>` | — | — | `init` / `export` / `mcp link` 输出文件路径（权限强制 `0600`） |
-| `--no-frontmatter` | — | — | `export` 子命令剥离 YAML Frontmatter 元信息头 |
+| `--no-frontmatter` | — | — | `export` 子命令剥离 YAML Frontmatter 元信息头（保留 `# <标题>` 与 `> Source: \`...\` · Session ID: \`...\`` 标准横幅；重新导入至 Markdown Archives 再索引时，单轮与多轮对话均自动剥离该合成横幅并还原 `user`/`assistant` 轮次，不会混入额外 `document` 前言；缺失 Frontmatter 时 `project`/`group` 回退至所在目录名，若同时叠加 `--no-timestamps` 则时间回退至文件 `birthtime`/`mtime`） |
 | `--no-timestamps` | — | — | `export` 子命令剥离会话头部时间、消息时间戳及 frontmatter 中的 `created_at` / `updated_at` / `exported_at` |
 | `--t3-db <path>` | `T3_STATE_DB` | `sources.t3.dbPath` | 自动探测 `~/.t3/userdata/statev2.sqlite` |
 | `--dsh-root <path>` | `DSH_ROOT` | `sources.dsh.root` | DSH 实例根目录（自动挂载 `state/.dsh/session-query.sqlite` 只读 FTS5） |
@@ -293,7 +293,7 @@ node bin/dsh-recall.mjs <session-id> --dsh-root /srv/dsh [--service dsh.service]
 - **文件源 HTTP 搜索**：默认 HTTP 服务将 `/api/search` 和 `/api/sources/:id/sessions` 中符合条件的非空文件源查询交给两个可复用工作线程，涵盖目录扫描、索引同步及回退扫描；最多等待 64 项，排队与执行分别计时（详见下方 §4.2），客户端断开会取消对应作业。CLI 和进程内 `searchSessions` 仍同步。
 - **`indexTruncated`**：文件源详情按当前文件元数据校验索引标志，匹配后阅读器显示索引截断徽章。索引字段上限是脱敏后的 524,288 个 UTF-16 码元/字段；该标志不截短详情正文，也不等同于搜索集合的 `truncated`。
 - **`workspaceRoots`**：按规范路径去重，显式配置优先；跳过缺失目录，省略严格包含任一显式根的自动发现上级目录，识别到的自动发现工作树标注 `(worktree)`。
-- **解析与展示**：Markdown 摘要的扩展 Frontmatter 探测上限为 65,536 字节；T3 阅读器消息头优先显示有效的 `updatedAt`，否则使用 `createdAt`。
+- **解析与展示**：Markdown 摘要采用分块有界 Frontmatter 探测（步进 `65,536` 字节，硬上限 `524,288` 字节 / `512 KiB`），当 Frontmatter 超出探测上限或缺失闭合 `---` 时回退至正文标题/文件名并在源 `recentErrors` 记录脱敏诊断；T3 阅读器消息头优先显示有效的 `updatedAt`，否则使用 `createdAt`。
 
 ### 4.2 v0.3.4 变更
 
