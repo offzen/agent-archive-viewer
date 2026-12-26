@@ -447,3 +447,74 @@ test('A2.10: bounded alternating, 3-digit nested, and alternation-tail ReDoS pat
   assertRegexFastOnProbes({ test(str) { seenProbeLengths.push(str.length); return false; } }, '(?:foo){2,4}bar');
   assert.ok(seenProbeLengths.length > 0 && Math.max(...seenProbeLengths) <= 1024, `probe exceeded 1024: ${Math.max(...seenProbeLengths)}`);
 });
+
+test('A2.11 (AUD-034-21): >4-char repeating units, punctuation/whitespace/escape 3-char units, alternation branches, hex/unicode escapes, and case-sensitive units are caught at <=1024 probe cap without harming legitimate queries', () => {
+  const longAndPunctUnits = [
+    'abcde',
+    'abcdef',
+    'abcdefgh',
+    'foobar',
+    'ab1_x',
+    'token',
+    'foo_bar_baz',
+    'a1b2c3d4',
+    '0123456789abcdef',
+    'a:b',
+    'a=b',
+    'a b',
+    'a,b',
+    'a!b',
+    'a<b',
+    'a>b',
+    String.raw`a\-b`,
+    String.raw`a\:b`,
+    String.raw`a\.b`,
+    String.raw`\x61\x62\x63\x64\x65`,
+    String.raw`\u0074\u006f\u006b\u0065\u006e`,
+    'foo_bar|abcde',
+    'a:b|c=d',
+  ];
+
+  for (const unit of longAndPunctUnits) {
+    const pat = `(?:${unit}){1,100}(?:${unit}){1,100}(?:${unit}){1,100}Q`;
+    const start = performance.now();
+    assert.throws(
+      () => assertRegexFastOnProbes(compileUserRegex(pat, 'i'), pat),
+      err => err.statusCode === 400 && (err.code === 'REGEX_UNSAFE' || /Unsafe regular expression/i.test(err.message)),
+      `AUD-034-21 probe must reject ${pat}`,
+    );
+    const dt = performance.now() - start;
+    assert.ok(dt < 2000, `rejecting ${pat} took ${dt.toFixed(0)}ms`);
+  }
+
+  // Case-sensitive RegExp (without 'i' flag) with uppercase literal unit must also be caught.
+  // Use uppercase letters without 'B' (which static backref stripping maps to backref sentinel) to isolate probe behavior.
+  const csPat = '(?:ACDEF){1,100}(?:ACDEF){1,100}(?:ACDEF){1,100}Q';
+  assert.throws(
+    () => assertRegexFastOnProbes(compileUserRegex(csPat, ''), csPat),
+    err => err.statusCode === 400 && err.code === 'REGEX_UNSAFE',
+    'case-sensitive uppercase repeating unit must be probed without forced lowercasing',
+  );
+
+  // Named capturing group header `(?<longgroupname>...)` must not pollute unit extraction or misclassify safe regexes.
+  for (const safePat of [
+    '(?:error){1,2}(?:warn){1,2}',
+    String.raw`(?<longgroupname>error|warn):\s+\d+`,
+    '(?:foo_bar){1,4}baz',
+    String.raw`(?:a:b){1,3}\s+(?:c=d){1,3}`,
+  ]) {
+    assert.doesNotThrow(
+      () => assertRegexFastOnProbes(compileUserRegex(safePat, 'i'), safePat),
+      `must accept legitimate pattern ${safePat}`,
+    );
+  }
+
+  // Verify probe cap remains strictly <= 1024 and unit count stays bounded (<= 16 * 5 = 80 probe runs).
+  const probeCalls = [];
+  assertRegexFastOnProbes(
+    { ignoreCase: false, test(str) { probeCalls.push(str.length); return false; } },
+    '(?:abcdefgh){1,50}(?:a:b|c=d){1,50}xyz_123',
+  );
+  assert.ok(probeCalls.length > 0 && probeCalls.length <= 80, `unexpected probe count: ${probeCalls.length}`);
+  assert.ok(Math.max(...probeCalls) <= 1024, `probe length exceeded 1024: ${Math.max(...probeCalls)}`);
+});
