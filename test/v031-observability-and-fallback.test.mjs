@@ -914,6 +914,10 @@ test('Finding #2 (P1) & Finding #5 (P2): malformed OpenCode timestamps never cra
     });
     srv = created.server;
     await new Promise(resolve => srv.listen(0, '127.0.0.1', resolve));
+    for (const id of ['opencode', 'gemini', 'aider']) {
+      const groups = await fetch(`http://127.0.0.1:${srv.address().port}/api/sources/${id}/groups`);
+      assert.equal(groups.status, 200);
+    }
     const healthRes = await (await fetch(`http://127.0.0.1:${srv.address().port}/api/health`)).json();
     assert.equal(JSON.stringify(healthRes).includes(tmp), false, '/api/health recentErrors must not leak host paths');
     for (const id of ['opencode', 'gemini', 'aider']) {
