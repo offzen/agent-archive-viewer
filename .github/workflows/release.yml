@@ -57,6 +57,14 @@ jobs:
           node scripts/verify-vendor.mjs
           node --test test/doc-alignment.test.mjs
 
+      - name: Require public tag commit on main even when the Actions API is unavailable
+        if: github.event.repository.private == false
+        shell: bash
+        run: |
+          set -euo pipefail
+          git fetch --no-tags origin +refs/heads/main:refs/remotes/origin/main
+          git merge-base --is-ancestor "$GITHUB_SHA" refs/remotes/origin/main
+
       - name: Verify same-SHA main CI status (avoid duplicate macOS queueing)
         id: check_ci
         env:
