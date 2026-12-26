@@ -313,6 +313,8 @@ test('Documentation-Alignment Live Contract Check: CLI search --json exit codes 
     await new Promise(resolve => srv.listen(0, '127.0.0.1', resolve));
     const base = `http://127.0.0.1:${srv.address().port}`;
 
+    // A cold health snapshot may still be pending. Group reads await the catalog.
+    assert.equal((await fetch(`${base}/api/sources/gemini/groups`)).status, 200);
     const health = await (await fetch(`${base}/api/health`)).json();
     assert.equal(typeof health.sqliteFts5?.ok, 'boolean');
     assert.equal(typeof health.sqliteFts5?.sqlite, 'boolean');

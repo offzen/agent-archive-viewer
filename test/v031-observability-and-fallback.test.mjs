@@ -244,6 +244,7 @@ test('P0-3: malformed/schema-mismatched JSONL files are skipped with diagnostics
   await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
   try {
     const port = server.address().port;
+    assert.equal((await fetch(`http://127.0.0.1:${port}/api/sources/claude/groups`)).status, 200);
     const res = await fetch(`http://127.0.0.1:${port}/api/health`);
     assert.equal(res.status, 200);
     const body = await res.json();
