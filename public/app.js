@@ -1124,6 +1124,7 @@
 
   function renderSourceBar() {
     const bar = $('sourceBar');
+    const focused = document.activeElement?.dataset?.src;
     const pills = [];
     if (state.sources.length > 1) {
       const totalActive = state.activeTasks.length;
@@ -1156,17 +1157,25 @@
         });
       });
     }
-    fitSources();
+    fitSources(focused);
   }
 
-  function fitSources() {
+  function fitSources(focused = document.activeElement?.dataset?.src) {
     const bar = $('sourceBar');
     const menu = $('moreSources');
     if (!menu || !bar.clientWidth) return;
     const buttons = Array.from(bar.querySelectorAll('.src-pill'));
+    const hadMenuFocus = document.activeElement === menu;
+    const restoreFocus = () => {
+      const id = hadMenuFocus ? state.activeSource : focused;
+      if (!id) return;
+      const button = buttons.find(b => b.dataset.src === id);
+      if (button) (button.hidden ? menu : button).focus();
+      else if (hadMenuFocus) (menu.classList.contains('vk-hidden') ? buttons[0] : menu)?.focus();
+    };
     for (const button of buttons) button.hidden = false;
     menu.classList.add('vk-hidden');
-    if (bar.scrollWidth <= bar.clientWidth) return;
+    if (bar.scrollWidth <= bar.clientWidth) return restoreFocus();
     menu.classList.remove('vk-hidden');
     menu.setAttribute('aria-label', t('moreSources'));
     menu.innerHTML = '<option value="">' + esc(t('moreSources')) + '</option>';
@@ -1177,13 +1186,14 @@
     }
     menu.value = buttons.some(b => b.hidden && b.dataset.src === state.activeSource) ? state.activeSource : '';
     menu.classList.toggle('active', Boolean(menu.value));
+    restoreFocus();
   }
 
   $('moreSources')?.addEventListener('change', event => {
     if (event.target.value) selectSource(event.target.value);
     else fitSources();
   });
-  global.addEventListener?.('resize', fitSources);
+  global.addEventListener?.('resize', () => fitSources());
 
   async function selectSource(srcId, opts = {}) {
     if (srcId === '__mcp__' && !state.health?.mcp?.configured) {
@@ -2374,6 +2384,7 @@
     const baseDir = d.workspace && (d.workspace.startsWith('/') || /^[A-Za-z]:[\\/]/.test(d.workspace)) ? d.workspace : '';
     const articles = msgs.map((m, idx) => {
       const rendered = global.ViewerKit.renderMarkdownHtml(m.text, {
+        repositoryRefs: true,
         breaks: sourceId === 't3',
         baseDir,
         highlightQuery: state.q,
@@ -2435,7 +2446,7 @@
            </div>`
         : '';
       const draftRendered = ar.streamingDraft?.text
-        ? global.ViewerKit.renderMarkdownHtml(ar.streamingDraft.text, { breaks: sourceId === 't3', baseDir })
+        ? global.ViewerKit.renderMarkdownHtml(ar.streamingDraft.text, { repositoryRefs: true, breaks: sourceId === 't3', baseDir })
         : null;
       const draftHtml = draftRendered
         ? `<div class="aav-streaming-draft">
@@ -2475,6 +2486,7 @@
 
     global.ViewerKit.bindContainerInteractions(box, (fp, ln) => openFile(fp, ln, true), showToast, {
       onOpenThread: tid => openT3Thread(tid),
+      onOpenReference: reference => workbench.openFile(null, { reference, split: true }),
     });
     global.ViewerKit.renderMermaidIn(box);
     box.scrollTop = preserveScroll ? prevScrollTop : 0;

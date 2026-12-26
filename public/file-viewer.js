@@ -855,7 +855,7 @@
     });
 
     // 4. Auto-linkify bare absolute paths (Linux + macOS + file://)
-    linkifyTextNodes(tmp);
+    linkifyTextNodes(tmp, opts.repositoryRefs);
 
     // 5. Optional search highlight
     if (opts.highlightQuery) {
@@ -868,7 +868,9 @@
   const BARE_PATH_HINT_RE = /(?:file:\/\/|\/(?:root|opt|data|etc|srv|home|Users|Volumes|private|var\/www|usr\/local\/bin)\/)/;
   const BARE_PATH_RE = /(?:^|[\s(`"'\[：:（(「『【、，。;])((?:file:\/\/)?\/(?:root|opt|data|etc|srv|home|Users|Volumes|private|var\/www|usr\/local\/bin)\/[A-Za-z0-9._/@+-]+(?::\d+(?::\d+)?)?(?:#L\d+(?:-L?\d+)?)?)/g;
 
-  function linkifyTextNodes(rootEl) {
+  const SESSION_PATH_RE = new RegExp(BARE_PATH_RE.source + '|' + /(?:^|[\s(`"'\[：:（「『【、，。;])([\w.-]+\/[\w.-]+:[\w.@+-]+(?:\/[\w.@+-]+)*)/.source, 'g');
+
+  function linkifyTextNodes(rootEl, repositoryRefs) {
     if (typeof document?.createTreeWalker !== 'function' || typeof NodeFilter === 'undefined') return;
     const walker = document.createTreeWalker(rootEl, NodeFilter.SHOW_TEXT);
     const nodes = [];
@@ -876,29 +878,33 @@
     while ((n = walker.nextNode())) {
       const p = n.parentElement;
       if (!p || p.closest('a, pre, script, style, button, .vk-mermaid-wrap')) continue;
-      if (n.nodeValue && BARE_PATH_HINT_RE.test(n.nodeValue)) {
+      if (n.nodeValue && (BARE_PATH_HINT_RE.test(n.nodeValue) || (repositoryRefs && n.nodeValue.includes(':')))) {
         nodes.push(n);
       }
     }
     for (const node of nodes) {
       const text = node.nodeValue;
-      BARE_PATH_RE.lastIndex = 0;
+      const pattern = repositoryRefs ? SESSION_PATH_RE : BARE_PATH_RE;
       let lastIdx = 0;
-      let m;
       const frag = document.createDocumentFragment();
       let changed = false;
-      while ((m = BARE_PATH_RE.exec(text))) {
+      for (const m of text.matchAll(pattern)) {
         const full = m[0];
-        const token = m[1];
+        const token = m[1] || m[2];
         const prefixLen = full.length - token.length;
         const start = m.index + prefixLen;
         const cleaned = token.replace(/[.,;!?)]+$/, '');
-        const parsed = parseFileHref(cleaned);
-        if (!parsed) continue;
+        const ref = Boolean(m[2]);
+        const parsed = ref ? null : parseFileHref(cleaned);
+        if (!ref && !parsed) continue;
         changed = true;
         if (start > lastIdx) frag.appendChild(document.createTextNode(text.slice(lastIdx, start)));
         const a = document.createElement('a');
-        decoratePathAnchor(a, parsed);
+        if (ref) {
+          a.href = '#';
+          a.classList.add('vk-file-link');
+          a.dataset.vkRef = cleaned;
+        } else decoratePathAnchor(a, parsed);
         a.textContent = cleaned;
         frag.appendChild(a);
         lastIdx = start + cleaned.length;
@@ -1034,6 +1040,8 @@
       const fileLink = ev.target.closest('a.vk-file-link');
       if (fileLink) {
         ev.preventDefault();
+        const ref = fileLink.getAttribute('data-vk-ref');
+        if (ref) return opts.onOpenReference?.(ref);
         const fp = fileLink.getAttribute('data-vk-path');
         const ln = Number(fileLink.getAttribute('data-vk-line') || '1') || 1;
         if (fp && typeof onOpenFile === 'function') onOpenFile(fp, ln);
@@ -1420,6 +1428,19 @@
 
     async function openFile(filePath, opts = {}) {
       const reqId = ++openReqSeq;
+      let resolved;
+      if (opts.reference) {
+        try {
+          const response = await vkFetch('/api/fs/file?ref=' + encodeURIComponent(opts.reference));
+          resolved = await response.json();
+          if (reqId !== openReqSeq) return;
+          if (!resolved.ok) throw new Error(resolved.error || 'Invalid repository reference');
+          filePath = resolved.path;
+        } catch (err) {
+          if (reqId === openReqSeq && !err?.isAuth) onToast?.(vt('vkOpenFileFailed', { err: err.message }));
+          return;
+        }
+      }
       const line = Number(opts.line) || 1;
       const split = opts.split !== false;
       isOpen = true;
@@ -1440,8 +1461,7 @@
 
       drawerBody.innerHTML = `<div class="empty">${esc(vt('vkReadingFile'))}</div>`;
       try {
-        const res = await vkFetch('/api/fs/file?path=' + encodeURIComponent(filePath));
-        const data = await res.json();
+        const data = resolved || await (await vkFetch('/api/fs/file?path=' + encodeURIComponent(filePath))).json();
         if (reqId !== openReqSeq) return;
         if (!data.ok) {
           if (data.isDir) {
