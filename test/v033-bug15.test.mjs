@@ -115,9 +115,10 @@ test('BUG-15: DSH workspace grouping handles same basename, hyphens, missing cwd
     const alphaItem = alphaList.find(i => i.id === '11111111-1111-4111-8111-111111111111');
     const betaItem = alphaList.find(i => i.id === '22222222-2222-4222-8222-222222222222');
     const missingCwdItem = alphaList.find(i => i.id === '44444444-4444-4444-8444-444444444444');
+    const missingCwdColdItem = alphaList.find(i => i.id === '66666666-6666-4666-8666-666666666666');
     const secretItem = alphaList.find(i => i.id === '55555555-5555-4555-8555-555555555555');
 
-    assert.ok(alphaItem && betaItem && missingCwdItem && secretItem);
+    assert.ok(alphaItem && betaItem && missingCwdItem && missingCwdColdItem && secretItem);
     assert.equal(alphaItem.tier, 'hot', 'HOT badge tier preserved');
     assert.equal(betaItem.tier, 'cold', 'COLD badge tier preserved');
     assert.notEqual(alphaItem.group, betaItem.group, 'Same basename different paths must have disambiguated visible group labels');
@@ -129,10 +130,16 @@ test('BUG-15: DSH workspace grouping handles same basename, hyphens, missing cwd
     }
 
     assert.doesNotMatch(missingCwdItem.group, /fixture-only-value|~003D|no-cwd/);
+    assert.doesNotMatch(missingCwdColdItem.group, /fixture-only-value|~003D|no-cwd/);
     const missingGroup = groups.find(g => g.label === missingCwdItem.group);
+    const missingColdGroup = groups.find(g => g.label === missingCwdColdItem.group);
     assert.match(missingGroup.id, /^ws:[0-9a-f]{12}$/);
+    assert.match(missingColdGroup.id, /^ws:[0-9a-f]{12}$/);
+    assert.notEqual(missingGroup.id, missingColdGroup.id, 'AUD-034-09: hot and cold missing-cwd namespaces must not share a workspace groupId');
     assert.deepEqual(dsh.listSessions({ group: missingGroup.id }).items.map(i => i.id), [
       '44444444-4444-4444-8444-444444444444',
+    ]);
+    assert.deepEqual(dsh.listSessions({ group: missingColdGroup.id }).items.map(i => i.id), [
       '66666666-6666-4666-8666-666666666666',
     ]);
 
