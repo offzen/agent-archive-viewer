@@ -29,7 +29,7 @@ test('repository references require one configured canonical owner/repo and stay
     const [status, file] = await get('org/project:notes.md');
     assert.equal(status, 200);
     assert.equal(file.content, '# org/project');
-    assert.equal(file.path, fs.realpathSync(path.join(main, 'notes.md')));
+    assert.equal(file.path, (fs.realpathSync.native || fs.realpathSync)(path.join(main, 'notes.md')));
     for (const [ref, expected] of [
       ['team/tool:notes.md', 409], ['discovered/data:notes.md', 404], ['unknown/project:notes.md', 404],
       ['org/project:missing', 404], ['org/project:link/notes.md', 403], ['org/project:.env', 403],
