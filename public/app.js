@@ -1635,6 +1635,8 @@
     const { since, until } = getActiveDateBounds();
     if (since) params.set('since', since);
     if (until) params.set('until', until);
+    params.set('workspaces', '1');
+    if (state.group) params.set('workspace', state.group);
     params.set('limit', state.q ? '25' : '15');
 
     st.textContent = t('loading');
@@ -1642,6 +1644,21 @@
       const r = await apiFetch('/api/search?' + params.toString(), beginListRequest());
       const data = await readApiJson(r);
       if (seq !== listReqSeq || state.activeSource !== '__all__') return;
+      const options = data.workspaces || [];
+      const bar = $('groupBar');
+      if (state.group && !data.hasErrors && !options.some(w => w.id === state.group)) {
+        state.group = '';
+        return loadCrossSourceList();
+      }
+      bar.innerHTML = options.length || state.group
+        ? [{ id: '', label: t('all') }, ...options].map(w =>
+          `<button type="button" class="pill ${state.group === w.id ? 'active' : ''}" aria-pressed="${state.group === w.id}" data-grp="${esc(w.id)}">${esc(w.label)}</button>`
+        ).join('') : '';
+      bar.querySelectorAll('.pill').forEach(button => button.addEventListener('click', () => {
+        if (state.activeSource !== '__all__' || seq !== listReqSeq) return;
+        state.group = button.dataset.grp;
+        loadCrossSourceList();
+      }));
       const allResults = data.results || [];
       const groups = allResults.filter(g => g.items && g.items.length > 0);
       const failed = allResults.filter(g => g.error);
