@@ -77,6 +77,7 @@
   let mainViewReqSeq = 0;
   let renderedSessionViewSeq = 0;
   let groupReqSeq = 0;
+  let groupRequest = null;
   let healthReqSeq = 0;
   let mcpStandbyTimer = null;
   let mcpStandbyAttempt = 0;
@@ -1159,6 +1160,8 @@
     listReqSeq++;
     listRequest?.abort();
     groupReqSeq++;
+    groupRequest?.abort();
+    $('groupBar').innerHTML = '';
     state.activeSource = srcId;
     state.group = '';
     resetSingleSourcePagination();
@@ -1446,6 +1449,8 @@
 
   async function loadGroups() {
     const seq = ++groupReqSeq;
+    groupRequest?.abort();
+    groupRequest = typeof AbortController === 'function' ? new AbortController() : null;
     const src = activeSourceObj();
     const bar = $('groupBar');
     if (!src || !src.capabilities?.groups) {
@@ -1455,7 +1460,7 @@
     const targetSrcId = src.id;
     try {
       const qs = state.hideSettled && src.capabilities?.settledFilter ? '?exclude_settled=1' : '';
-      const r = await apiFetch(`/api/sources/${encodeURIComponent(src.id)}/groups${qs}`);
+      const r = await apiFetch(`/api/sources/${encodeURIComponent(src.id)}/groups${qs}`, groupRequest ? { signal: groupRequest.signal } : undefined);
       const j = await readApiJson(r);
       if (seq !== groupReqSeq || state.activeSource !== targetSrcId) return { applied: false };
       const items = j.items || [];
@@ -1471,8 +1476,11 @@
         .join('');
       bar.querySelectorAll('.pill').forEach(el => {
         el.addEventListener('click', () => {
+          if (state.activeSource !== targetSrcId) return;
           state.group = el.dataset.grp;
-          refreshSingleSourceGroupsAndList(targetSrcId);
+          bar.querySelectorAll('.pill').forEach(pill => pill.classList.toggle('active', pill === el));
+          syncToolbarControls();
+          loadList();
         });
       });
       return { applied: true };
@@ -1487,6 +1495,12 @@
 
   async function refreshSingleSourceGroupsAndList(expectedSrc = state.activeSource) {
     if (!expectedSrc || ['__all__', '__starred__', '__mcp__', '__addon__'].includes(expectedSrc)) return;
+    if (expectedSrc !== state.activeSource) return;
+    if (!state.group) {
+      await Promise.all([loadGroups(), loadList()]);
+      return;
+    }
+    // A selected group may disappear after a filter change.
     const grpRes = await loadGroups();
     if (!grpRes?.applied || state.activeSource !== expectedSrc) return;
     await loadList();
