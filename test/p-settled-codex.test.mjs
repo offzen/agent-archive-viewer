@@ -757,7 +757,10 @@ test('B2 (Web UI VM): #hideSettled persistence, group fallback, outer .item pref
           lastMessageAt: '2026-11-25T10:00:00.000Z',
           createdAt: '2026-11-25T09:00:00.000Z',
           updatedAt: '2026-12-02T09:30:00.000Z',
-          messages: [{ id: 'm1', role: 'user', createdAt: '2026-11-25T10:00:00.000Z', text: 'Done work' }],
+          messages: [{ id: 'm1', role: 'user', createdAt: '2026-11-25T10:00:00.000Z', text: 'Done work' },
+            { id: 'm2', role: 'assistant', runId: 'run-a', text: 'Step report' },
+            { id: 'm3', role: 'assistant', runId: 'run-a', text: 'Final reply' },
+            { id: 'm4', role: 'assistant', text: 'No run metadata' }],
           activeRun: null,
         }),
       };
@@ -927,6 +930,8 @@ test('B2 (Web UI VM): #hideSettled persistence, group fallback, outer .item pref
   const starredCard = elementsById.get('list').querySelectorAll('.item')[0];
   starredCard.click();
   await new Promise(r => setTimeout(r, 25));
+  const html = elementsById.get('messages').innerHTML;
+  assert.match(html, /<details class="turn-progress">[\s\S]*Step report[\s\S]*<\/details>[\s\S]*Final reply[\s\S]*No run metadata/);
   const headBadge = elementsById.get('vSettledBadge');
   assert.equal(headBadge.classList.contains('vk-hidden'), false, 'opening settled session must show #vSettledBadge in #viewerHead');
   assert.equal(elementsById.get('vTitle').textContent, 'Old Settled Thread');
