@@ -2845,13 +2845,16 @@
     const mcpStateText = mcp.ready ? t('mcpOnline') : mcp.lastError ? t('statusMcpError') : t('mcpStandby');
     const mcpProfileText = `${mcp.profileLabel || mcp.profile || 'auto'} (${mcp.transport || 'stdio'})`;
     const mcpToolCount = String(Array.isArray(mcp.discoveredTools) ? mcp.discoveredTools.length : 0);
+    const mcpReconnectBtnHtml = (!mcp.ready || mcp.lastError)
+      ? `<div style="margin-top:8px"><button class="vk-btn" id="aavStatusMcpReconnect" type="button">${esc(t('statusMcpReconnect'))}</button></div>`
+      : '';
     const mcpSectionHtml = !mcp.configured
       ? `<div style="font-size:12px;color:var(--muted)">${esc(t('statusMcpUnconfigured'))}</div>`
       : `<div class="aav-status-kv">
           <span class="k">${esc(t('statusIndexState'))}</span><span class="v">${esc(mcpStateText)}</span>
           <span class="k">${esc(t('statusMcpProfile'))}</span><span class="v">${esc(mcpProfileText)}</span>
           <span class="k">${esc(t('statusMcpTools'))}</span><span class="v">${esc(mcpToolCount)}</span>
-        </div>${mcp.lastError ? `<div class="aav-status-err">${esc(mcp.lastError)}</div>` : ''}`;
+        </div>${mcp.lastError ? `<div class="aav-status-err">${esc(mcp.lastError)}</div>` : ''}${mcpReconnectBtnHtml}`;
 
     const srcRows = sources
       .map(s => {
@@ -2945,6 +2948,39 @@
         }
       }
     };
+    const doMcpReconnect = async btn => {
+      const reqId = ++modalReqSeq;
+      if (btn) {
+        btn.disabled = true;
+        btn.textContent = t('statusMcpReconnecting');
+      }
+      let nextMcp = null;
+      try {
+        const r = await apiFetch('/api/mcp/reconnect', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json', 'X-Archive-Viewer-CSRF': '1' },
+        });
+        const j = await r.json().catch(() => null);
+        if (j?.mcp) nextMcp = j.mcp;
+        if (!r.ok || !j?.ok) showToast(j?.error || `HTTP ${r.status}`);
+      } catch (e) {
+        if (!e?.isAuth) {
+          showToast(e instanceof Error ? e.message : String(e));
+        }
+      }
+      if (reqId !== modalReqSeq) return;
+      if (nextMcp && state.health) {
+        state.health = { ...state.health, mcp: nextMcp };
+        updateHealthBadge(state.health);
+        if (wrap.isConnected) renderStatusModalContent(bodyEl, state.health);
+      } else if (wrap.isConnected) {
+        await doRefresh();
+      }
+    };
+    bodyEl.addEventListener('click', ev => {
+      const btn = ev.target?.closest?.('#aavStatusMcpReconnect');
+      if (btn && !btn.disabled) doMcpReconnect(btn);
+    });
     $('aavStatusRefresh').addEventListener('click', doRefresh);
     $('aavStatusClose').addEventListener('click', () => wrap.remove());
     wrap.addEventListener('click', ev => { if (ev.target === wrap) wrap.remove(); });
