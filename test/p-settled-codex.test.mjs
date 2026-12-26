@@ -917,7 +917,8 @@ test('B2 (Web UI VM): #hideSettled persistence, group fallback, outer .item pref
   assert.equal(hideWrap.classList.contains('vk-hidden'), false, '#hideSettledWrap must show on __all__ when any source supports settledFilter');
   assert.ok(fetchedUrls.some(u => u.startsWith('/api/search?') && u.includes('exclude_settled=1')));
 
-  srcPills().find(p => p.dataset.src === '__starred__').click();
+  assert.ok(elementsById.has('sideFavorites'));
+  elementsById.get('sideFavorites').querySelectorAll('.src-pill').find(p => p.dataset.src === '__starred__').click();
   await new Promise(r => setTimeout(r, 20));
   assert.equal(hideWrap.classList.contains('vk-hidden'), true, '#hideSettledWrap must hide on __starred__');
   assert.match(elementsById.get('list').innerHTML, /Starred Settled Thread/, 'Starred view must never silently hide bookmarked settled items');
@@ -939,7 +940,7 @@ test('B2 (Web UI VM): #hideSettled persistence, group fallback, outer .item pref
   await new Promise(r => setTimeout(r, 25));
   assert.equal(headBadge.classList.contains('vk-hidden'), false);
 
-  srcPills().find(p => p.dataset.src === '__addon__').click();
+  elementsById.get('searchMcp').querySelectorAll('.src-pill').find(p => p.dataset.src === '__addon__').click();
   await new Promise(r => setTimeout(r, 25));
   assert.equal(headBadge.classList.contains('vk-hidden'), true, 'openAddonOnboarding must hide #vSettledBadge');
 

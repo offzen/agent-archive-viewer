@@ -51,7 +51,7 @@ function makeMockElement(id = '') {
     focus: () => {},
     scrollIntoView: () => {},
     querySelectorAll: sel => {
-      if (sel === '.src-pill' && id === 'sourceBar') {
+      if (sel === '.src-pill' && ['sourceBar', 'sideFavorites', 'searchMcp'].includes(id)) {
         return _children;
       }
       return [];
@@ -63,7 +63,7 @@ function makeMockElement(id = '') {
     },
     set innerHTML(v) {
       _innerHTML = String(v ?? '');
-      if (id === 'sourceBar') {
+      if (['sourceBar', 'sideFavorites', 'searchMcp'].includes(id)) {
         const matches = [];
         const rx = /data-src="([^"]+)"/g;
         let m;
@@ -90,7 +90,7 @@ async function bootViewer({ mcpConfigured = false } = {}) {
 
   const elementsById = new Map();
   for (const id of [
-    'sourceBar', 'groupBar', 'list', 'statusLine', 'activeTasksPanel', 'activeTasksList',
+    'sourceBar', 'sideFavorites', 'searchMcp', 'groupBar', 'list', 'statusLine', 'activeTasksPanel', 'activeTasksList',
     'activeTasksTitle', 'activeTasksToggle', 'activeTasksPollBadge', 'sbSessionsBtn',
     'sbFilesBtn', 'q', 'roleSel', 'btnRegex', 'btnHideSettled', 'datePreset',
     'dateRangeCustom', 'sinceDate', 'untilDate', 'btnMcpTools', 'grpMcpTools',
@@ -266,7 +266,8 @@ test('BUG-14: Running panel filters by single source, hides on 0 matches, and pr
   assert.match(titleEl.textContent, /2/);
 
   // Click Starred (__starred__) -> panel shows ALL 2 tasks (global semantics)
-  const starPill = sourceBar.querySelectorAll('.src-pill').find(p => p.dataset.src === '__starred__');
+  assert.doesNotMatch(sourceBar.innerHTML, /__starred__/);
+  const starPill = elementsById.get('sideFavorites').querySelectorAll('.src-pill').find(p => p.dataset.src === '__starred__');
   await starPill.click();
   await new Promise(r => setTimeout(r, 20));
   assert.equal(panel.classList.contains('vk-hidden'), false, 'Starred must preserve global Running panel');
@@ -286,9 +287,12 @@ test('BUG-14: Add-on and MCP tabs show the global Running panel', async () => {
     const pill = id => sourceBar.querySelectorAll('.src-pill').find(p => p.dataset.src === id);
     await pill('dsh').click();
     assert.equal(panel.classList.contains('vk-hidden'), true, 'DSH has no running tasks');
-    assert.ok(pill(tab), `Expected the ${tab} tab`);
-    await pill(tab).click();
-    assert.match(sourceBar.innerHTML, new RegExp(`class="src-pill [^"]*\\bactive" data-src="${tab}"`));
+    assert.equal(pill(tab), undefined);
+    const searchMcp = elementsById.get('searchMcp');
+    const action = searchMcp.querySelectorAll('.src-pill').find(p => p.dataset.src === tab);
+    assert.ok(action, `Expected the ${tab} tab`);
+    await action.click();
+    assert.match(searchMcp.innerHTML, new RegExp(`class="src-pill [^"]*\\bactive" data-src="${tab}"`));
     assert.equal(panel.classList.contains('vk-hidden'), false, `${tab} must show the global Running panel`);
     assert.match(listEl.innerHTML, /t3-run-1/);
     assert.match(listEl.innerHTML, /cl-run-1/);

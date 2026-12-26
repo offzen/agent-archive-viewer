@@ -473,7 +473,8 @@ test('D2: Startup/reload MCP Standby bounded auto-refresh ([1500, 3000, 6000]ms)
   // Live MCP search succeeding while state.health.mcp.ready === false immediately refreshes badge to MCP Online
   const callsBeforeRecoverSearch = healthCalls;
   healthState = { ...healthState, mcp: { ...healthState.mcp, ready: true, lastError: null } };
-  const mcpPill = spa.elementsById.get('sourceBar').querySelectorAll('.src-pill').find(p => p.dataset.src === '__mcp__');
+  assert.ok(spa.elementsById.has('searchMcp'));
+  const mcpPill = spa.elementsById.get('searchMcp').querySelectorAll('.src-pill').find(p => p.dataset.src === '__mcp__');
   assert.ok(mcpPill, 'MCP source pill must exist');
   mcpPill.click();
   await new Promise(r => setTimeout(r, 15));
