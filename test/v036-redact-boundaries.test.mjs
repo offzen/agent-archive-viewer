@@ -252,20 +252,22 @@ test('AUD-034-24.4: large-input idempotency and linear scaling across mixed patt
   // Warmup
   redactText(unit.repeat(100));
 
-  function measureBestMs(input, runs = 3) {
-    let best = Infinity;
-    let out = '';
-    for (let i = 0; i < runs; i += 1) {
-      const t0 = performance.now();
-      out = redactText(input);
-      best = Math.min(best, performance.now() - t0);
-    }
-    return { bestMs: best, out };
+  function measure(input) {
+    const start = performance.now();
+    const out = redactText(input);
+    return { ms: performance.now() - start, out };
   }
 
-  const { bestMs: smallMs, out: outSmall } = measureBestMs(smallInput);
-  const { bestMs: largeMs, out: outLarge } = measureBestMs(largeInput);
-
+  // Pair samples under the same load. A single descheduled run should not
+  // dominate scaling, and the independent wall-clock ceiling still applies.
+  const pairs = Array.from({ length: 5 }, () => {
+    const small = measure(smallInput);
+    const large = measure(largeInput);
+    return { small, large, ratio: large.ms / Math.max(small.ms, 1) };
+  });
+  const { small: { ms: smallMs, out: outSmall }, large: { out: outLarge }, ratio } =
+    pairs.sort((a, b) => a.ratio - b.ratio)[2];
+  const largeMs = Math.min(...pairs.map(pair => pair.large.ms));
   assert.equal(outSmall.includes(secretToken), false, 'small bulk leaked secret');
   assert.equal(outLarge.includes(secretToken), false, 'large bulk leaked secret');
   assert.equal(redactText(outSmall), outSmall, 'small bulk not idempotent');
@@ -273,8 +275,8 @@ test('AUD-034-24.4: large-input idempotency and linear scaling across mixed patt
 
   // Shared-runner ceiling + anti-quadratic ratio check (10x input should stay well below 25x time)
   assert.ok(largeMs < 1500, `large bulk (~${largeInput.length} chars) too slow: ${largeMs.toFixed(2)}ms`);
-  const ratio = largeMs / Math.max(smallMs, 1.0);
-  assert.ok(ratio < 25, `super-linear scaling detected: small=${smallMs.toFixed(2)}ms, large=${largeMs.toFixed(2)}ms, ratio=${ratio.toFixed(1)}x`);
+
+  assert.ok(ratio < 25, `super-linear scaling detected: small=${smallMs.toFixed(2)}ms, large=${pairs[2].large.ms.toFixed(2)}ms, ratio=${ratio.toFixed(1)}x`);
 
   // Offset mapper stays in bounds and consistent with redactText
   const marker = 'MARKER_END';

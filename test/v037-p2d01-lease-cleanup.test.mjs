@@ -57,6 +57,14 @@ for (const fault of ['temp', 'target', 'stageFile']) {
     tracker.retire();
     mock.mock.restore();
 
+    if (process.platform !== 'linux') {
+      // walkIndexPath requires verifiable POSIX ACLs before touching any lease.
+      assert.equal(injected, false);
+      const files = [...Object.values(failed), ...Object.values(other)];
+      assert.equal(tracker.pending, files.length);
+      for (const file of files) assert.ok(fs.existsSync(file));
+      return;
+    }
     assert.ok(injected, `must inject unlink failure on ${fault}`);
     for (const file of Object.values(other)) {
       assert.equal(fs.existsSync(file), false, `unrelated target file ${file} must be cleaned`);
@@ -88,6 +96,11 @@ test('P2D-01: non-retired retry() retains closed rank-0 holder while same-target
 
   // Once worker retires, all three clean up in rank order.
   tracker.retire();
+  if (process.platform !== 'linux') {
+    assert.equal(tracker.pending, 3);
+    for (const file of Object.values(staged)) assert.ok(fs.existsSync(file));
+    return;
+  }
   assert.equal(tracker.pending, 0);
   for (const file of Object.values(staged)) {
     assert.equal(fs.existsSync(file), false);

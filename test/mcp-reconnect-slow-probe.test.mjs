@@ -116,7 +116,11 @@ test('McpStdioBridge halts after maxReconnectAttempts when slowProbeIntervalMs i
 
   try {
     await assert.rejects(() => bridge.ensureConnected(), /MCP bridge exited/);
-    await new Promise(r => setTimeout(r, 140));
+    // Child startup is not bounded by the reconnect delay on loaded runners.
+    assert.ok(await waitFor(() => !bridge.connecting && !bridge.child &&
+      Number(fs.readFileSync(countFile, 'utf8')) === 2), 'second child must exit');
+    assert.equal(bridge._reconnectTimer, null);
+    assert.equal(bridge._slowProbeTimer, null);
     assert.equal(bridge.ready, false);
     assert.equal(Number(fs.readFileSync(countFile, 'utf8')), 2);
   } finally {
