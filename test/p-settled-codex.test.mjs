@@ -569,6 +569,7 @@ test('B2 (Web UI VM): #hideSettled persistence, group fallback, outer .item pref
   ]);
 
   const fetchedUrls = [];
+  const initialGroups = Promise.withResolvers();
   let activeTasksItems = [
     {
       id: 'tid-active',
@@ -680,6 +681,7 @@ test('B2 (Web UI VM): #hideSettled persistence, group fallback, outer .item pref
       return { status: 200, ok: true, json: async () => ({ ok: true, roots: [] }) };
     }
     if (u.startsWith('/api/sources/t3/groups')) {
+      await initialGroups.promise;
       const excl = new URL('http://x' + u).searchParams.get('exclude_settled') === '1';
       return {
         status: 200,
@@ -847,6 +849,10 @@ test('B2 (Web UI VM): #hideSettled persistence, group fallback, outer .item pref
   }
   await new Promise(r => setTimeout(r, 30));
 
+  assert.ok(fetchedUrls.some(u => u.startsWith('/api/sources/t3/sessions?')), 'list starts while groups are pending');
+  initialGroups.resolve();
+  await new Promise(resolve => setImmediate(resolve));
+
   // 1. #hideSettledWrap is visible on T3 source; outer card prefix invariant + .badge.settled + lastMessageAt display
   const hideWrap = elementsById.get('hideSettledWrap');
   const hideChk = elementsById.get('hideSettled');
@@ -874,9 +880,12 @@ test('B2 (Web UI VM): #hideSettled persistence, group fallback, outer .item pref
   // 2. Select group SettledOnlyProj, then toggle #hideSettled -> group disappears so state.group falls back to '' before loadList!
   const settledGroupPill = elementsById.get('groupBar').querySelectorAll('.pill').find(p => p.dataset.grp === 'SettledOnlyProj');
   assert.ok(settledGroupPill, 'SettledOnlyProj group pill must exist when hideSettled is false');
+  fetchedUrls.length = 0;
   settledGroupPill.click();
   await new Promise(r => setTimeout(r, 20));
 
+  assert.ok(fetchedUrls.some(u => u.includes('group=SettledOnlyProj')));
+  assert.ok(!fetchedUrls.some(u => u.includes('/groups')), 'pill must only reload list');
   fetchedUrls.length = 0;
   hideChk.checked = true;
   hideChk.dispatchEvent('change');
