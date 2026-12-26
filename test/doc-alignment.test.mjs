@@ -434,3 +434,14 @@ test('Config & MCP Onboarding: native mcp.args, CLI --mcp-arg, and MCP path env 
     fs.rmSync(linkTmp, { recursive: true, force: true });
   }
 });
+
+test('Public release checks main ancestry before CI lookup and documents required reviewers', () => {
+  const flow = readRepoFile('.github/workflows/release.yml');
+  const fetchMain = flow.indexOf('git fetch --no-tags origin +refs/heads/main:refs/remotes/origin/main');
+  const guard = flow.indexOf('git merge-base --is-ancestor "$GITHUB_SHA" refs/remotes/origin/main');
+  assert.ok(fetchMain >= 0 && guard > fetchMain && guard < flow.indexOf('runsResp = ghApiJson('));
+  assert.ok(readRepoFile('docs/dev/RELEASE.md').includes('required_reviewers'));
+  for (const file of ['README.md', 'docs/MANUAL.md', 'docs/USER-GUIDE.md']) {
+    assert.ok(readRepoFile(file).includes('owner/repo:path'), file);
+  }
+});

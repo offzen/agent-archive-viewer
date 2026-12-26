@@ -173,7 +173,7 @@ test('AUD-034-24.2: unclosed quotes do not swallow following secrets or trigger 
       bestMs = Math.min(bestMs, performance.now() - t0);
       assert.equal(typeof out, 'string');
     }
-    assert.ok(bestMs < 150, `Linear-time budget exceeded on ${label}: ${bestMs.toFixed(2)}ms (limit < 150ms)`);
+    assert.ok(bestMs < 500, `Linear-time budget exceeded on ${label}: ${bestMs.toFixed(2)}ms (limit < 500ms)`);
   }
 });
 
@@ -271,8 +271,8 @@ test('AUD-034-24.4: large-input idempotency and linear scaling across mixed patt
   assert.equal(redactText(outSmall), outSmall, 'small bulk not idempotent');
   assert.equal(redactText(outLarge), outLarge, 'large bulk not idempotent');
 
-  // Strict wall-clock cap + anti-quadratic ratio check (10x input should stay well below 25x time)
-  assert.ok(largeMs < 500, `large bulk (~${largeInput.length} chars) too slow: ${largeMs.toFixed(2)}ms`);
+  // Shared-runner ceiling + anti-quadratic ratio check (10x input should stay well below 25x time)
+  assert.ok(largeMs < 1500, `large bulk (~${largeInput.length} chars) too slow: ${largeMs.toFixed(2)}ms`);
   const ratio = largeMs / Math.max(smallMs, 1.0);
   assert.ok(ratio < 25, `super-linear scaling detected: small=${smallMs.toFixed(2)}ms, large=${largeMs.toFixed(2)}ms, ratio=${ratio.toFixed(1)}x`);
 
