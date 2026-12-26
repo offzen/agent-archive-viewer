@@ -425,3 +425,12 @@ table.cmp-table tr:hover td { background: var(--panel2); cursor: pointer; }
     scroll-behavior: auto !important;
   }
 }
+
+#sideFavorites { padding: 6px 10px; border-bottom: 1px solid var(--border); }
+#moreSources { width: 116px; text-overflow: ellipsis; }
+@media (max-width: 860px) {
+  .hdr-top { overflow-x: auto; gap: 5px; padding-inline: 6px; }
+  .hdr-brand-zone h1 { font-size: 0; gap: 0; }
+  .source-bar { min-width: 105px; }
+  #moreSources { width: 94px; }
+}

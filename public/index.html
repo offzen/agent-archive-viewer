@@ -17,6 +17,7 @@
       <h1><span class="accent" translate="no">Agent</span> <span translate="no">Archive Viewer</span> <button id="healthBadge" class="badge badge-btn" type="button" title="Index &amp; source status" aria-label="Index and source status">…</button></h1>
     </div>
     <div class="source-bar" id="sourceBar" role="navigation" aria-label="Archive sources"></div>
+    <select id="moreSources" class="src-pill vk-hidden" aria-label="More sources"></select>
     <div class="hdr-util-zones">
       <div class="tb-group" id="grpSystem" role="group" aria-label="System">
         <button id="btnReload" class="tb-btn tb-icon" type="button" title="Hot reload config &amp; refresh caches" aria-label="Hot reload config and refresh caches">🔄</button>
@@ -30,6 +31,7 @@
     </div>
   </div>
   <div class="hdr-row hdr-search">
+    <div id="searchMcp"></div>
     <div class="search-zone">
       <div class="search-input-box">
         <span class="search-ico" aria-hidden="true">🔍</span>
@@ -91,6 +93,7 @@
       <button type="button" role="tab" aria-selected="true" class="side-tab active" data-side="sessions" id="tabSessions">💬 Sessions</button>
       <button type="button" role="tab" aria-selected="false" class="side-tab" data-side="files" id="tabFiles">📁 Files</button>
     </div>
+    <div id="sideFavorites"></div>
     <section class="active-tasks-panel vk-hidden" id="activeTasksPanel" aria-label="Active tasks">
       <div class="active-tasks-head" id="activeTasksHead">
         <span class="active-tasks-title" id="activeTasksTitle">⚡ Running (0)</span>

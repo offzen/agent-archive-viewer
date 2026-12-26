@@ -1137,21 +1137,52 @@
       const liveBadge = activeForSrc > 0 ? ` <span class="badge aav-live-badge">⚡${activeForSrc}</span>` : '';
       pills.push(`<button type="button" class="src-pill ${state.activeSource === s.id ? 'active' : ''}" data-src="${esc(s.id)}">${esc(s.label)}${cnt}${liveBadge}</button>`);
     }
-    if (state.sources.length) {
-      pills.push('<span class="src-sep" aria-hidden="true"></span>');
-    }
-    pills.push(`<button type="button" class="src-pill ${state.activeSource === '__starred__' ? 'active' : ''}" data-src="__starred__">${esc(t('starred'))}${state.bookmarks.length ? ` (${state.bookmarks.length})` : ''}</button>`);
+    bar.innerHTML = pills.join('');
+    const favorites = $('sideFavorites');
+    const search = $('searchMcp');
+    if (favorites) favorites.innerHTML = `<button type="button" class="src-pill ${state.activeSource === '__starred__' ? 'active' : ''}" data-src="__starred__">${esc(t('starred'))}${state.bookmarks.length ? ` (${state.bookmarks.length})` : ''}</button>`;
     if (state.health?.mcp?.configured) {
-      pills.push(`<button type="button" class="src-pill mcp-pill ${state.activeSource === '__mcp__' ? 'active' : ''}" data-src="__mcp__" title="${esc(t('mcpSourceTitle'))}">${esc(t('mcpSource'))}</button>`);
+      if (search) search.innerHTML = `<button type="button" class="src-pill mcp-pill ${state.activeSource === '__mcp__' ? 'active' : ''}" data-src="__mcp__" title="${esc(t('mcpSourceTitle'))}">${esc(t('mcpSource'))}</button>`;
     } else {
       const hasCand = (state.health?.mcp?.onboardingCandidatesCount || 0) > 0;
-      pills.push(`<button type="button" class="src-pill addon-pill ${state.activeSource === '__addon__' ? 'active' : ''}" data-src="__addon__" title="${esc(t('addonPillTitle'))}">${esc(t('addonPill'))}${hasCand ? '<span class="addon-dot" aria-hidden="true"></span>' : ''}</button>`);
+      if (search) search.innerHTML = `<button type="button" class="src-pill addon-pill ${state.activeSource === '__addon__' ? 'active' : ''}" data-src="__addon__" title="${esc(t('addonPillTitle'))}">${esc(t('addonPill'))}${hasCand ? '<span class="addon-dot" aria-hidden="true"></span>' : ''}</button>`;
     }
-    bar.innerHTML = pills.join('');
-    bar.querySelectorAll('.src-pill').forEach(el => {
-      el.addEventListener('click', () => selectSource(el.dataset.src));
-    });
+    for (const host of [bar, favorites, search]) {
+      host?.querySelectorAll('.src-pill').forEach(el => {
+        el.addEventListener('click', () => {
+          if (host === favorites) switchSidebar('sessions');
+          return selectSource(el.dataset.src);
+        });
+      });
+    }
+    fitSources();
   }
+
+  function fitSources() {
+    const bar = $('sourceBar');
+    const menu = $('moreSources');
+    if (!menu || !bar.clientWidth) return;
+    const buttons = Array.from(bar.querySelectorAll('.src-pill'));
+    for (const button of buttons) button.hidden = false;
+    menu.classList.add('vk-hidden');
+    if (bar.scrollWidth <= bar.clientWidth) return;
+    menu.classList.remove('vk-hidden');
+    menu.setAttribute('aria-label', t('moreSources'));
+    menu.innerHTML = '<option value="">' + esc(t('moreSources')) + '</option>';
+    for (const button of buttons.reverse()) {
+      if (bar.scrollWidth <= bar.clientWidth || button.dataset.src === '__all__') break;
+      button.hidden = true;
+      menu.add(new Option(button.textContent, button.dataset.src), 1);
+    }
+    menu.value = buttons.some(b => b.hidden && b.dataset.src === state.activeSource) ? state.activeSource : '';
+    menu.classList.toggle('active', Boolean(menu.value));
+  }
+
+  $('moreSources')?.addEventListener('change', event => {
+    if (event.target.value) selectSource(event.target.value);
+    else fitSources();
+  });
+  global.addEventListener?.('resize', fitSources);
 
   async function selectSource(srcId, opts = {}) {
     if (srcId === '__mcp__' && !state.health?.mcp?.configured) {
