@@ -198,9 +198,12 @@ test('MCP v2.0.4 Contract: initialize.instructions, formatDisplayPath JSON unquo
     ['unclosed_bullet_parens', `• [org/repo@main] ${'a '.repeat(10000)}(${'('.repeat(2000)}unclosed)`],
     ['dense_colon_grep', `org/repo@main:${'x:'.repeat(10000)}tail`],
   ]) {
-    const t0 = performance.now();
-    parseSearchText(vec);
-    const elapsed = performance.now() - t0;
+    // Keep the 50 ms budget without letting one scheduler pause decide it.
+    const elapsed = Array.from({ length: 3 }, () => {
+      const t0 = performance.now();
+      parseSearchText(vec);
+      return performance.now() - t0;
+    }).sort((a, b) => a - b)[1];
     assert.ok(elapsed < 50, `parseSearchText ReDoS budget exceeded on ${label}: ${elapsed.toFixed(2)}ms (<50ms)`);
   }
 
