@@ -1,5 +1,6 @@
 // v0.3.6 AUD-034-24: redact.mjs boundary regression tests
 import test from 'node:test';
+import { measureScaling } from './helpers/cpu-scaling.mjs';
 import assert from 'node:assert/strict';
 import { redactText, redactTextWithOffset } from '../lib/core/redact.mjs';
 
@@ -252,25 +253,7 @@ test('AUD-034-24.4: large-input idempotency and linear scaling across mixed patt
   // Warmup
   redactText(unit.repeat(100));
 
-  // The test runner isolates files in separate processes. Measure CPU work
-  // for scaling and elapsed time independently for the shared-runner budget.
-  function measure(input) {
-    const start = performance.now();
-    const cpu = process.cpuUsage();
-    const out = redactText(input);
-    const { user, system } = process.cpuUsage(cpu);
-    return { cpuMs: (user + system) / 1000, wallMs: performance.now() - start, out };
-  }
-
-  const pairs = Array.from({ length: 5 }, () => {
-    const small = measure(smallInput);
-    const large = measure(largeInput);
-    return { small, large, ratio: large.cpuMs / Math.max(small.cpuMs, 1) };
-  });
-  const { small, large, ratio } = pairs.sort((a, b) => a.ratio - b.ratio)[2];
-  const outSmall = small.out;
-  const outLarge = large.out;
-  const largeMs = Math.min(...pairs.map(pair => pair.large.wallMs));
+  const { outSmall, outLarge, ratio, largeMs } = measureScaling(redactText, smallInput, largeInput);
   assert.equal(outSmall.includes(secretToken), false, 'small bulk leaked secret');
   assert.equal(outLarge.includes(secretToken), false, 'large bulk leaked secret');
   assert.equal(redactText(outSmall), outSmall, 'small bulk not idempotent');
@@ -279,7 +262,7 @@ test('AUD-034-24.4: large-input idempotency and linear scaling across mixed patt
   // Shared-runner ceiling + anti-quadratic ratio check (10x input should stay well below 25x time)
   assert.ok(largeMs < 1500, `large bulk (~${largeInput.length} chars) too slow: ${largeMs.toFixed(2)}ms`);
 
-  assert.ok(ratio < 25, `super-linear scaling detected: small CPU=${small.cpuMs.toFixed(2)}ms, large CPU=${large.cpuMs.toFixed(2)}ms, ratio=${ratio.toFixed(1)}x`);
+  assert.ok(ratio < 25, `super-linear scaling detected: CPU ratio=${ratio.toFixed(1)}x`);
 
   // Offset mapper stays in bounds and consistent with redactText
   const marker = 'MARKER_END';
@@ -288,4 +271,14 @@ test('AUD-034-24.4: large-input idempotency and linear scaling across mixed patt
   const mapped = redactTextWithOffset(offsetInput, markerIdx);
   assert.equal(mapped.text, redactText(offsetInput));
   assert.equal(mapped.text.slice(mapped.offset, mapped.offset + marker.length), marker);
+});
+
+test('CPU scaling distinguishes linear from quadratic work on a coarse clock', () => {
+  function simulate(power) {
+    let used = 0;
+    const clock = (start = { user: 0 }) => ({ user: Math.floor(used / 15625) * 15625 - start.user, system: 0 });
+    return measureScaling(input => { used += 2000 * input.length ** power; }, 'x', 'x'.repeat(10), clock).ratio;
+  }
+  assert.ok(simulate(1) < 25);
+  assert.ok(simulate(2) >= 25);
 });
