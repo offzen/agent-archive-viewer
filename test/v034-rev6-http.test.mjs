@@ -26,6 +26,7 @@ for (const first of ['search', 'sessions']) test('Rev6 HTTP first ' + first + ' 
       fs.rmSync(home, { recursive: true, force: true });
     });
     await new Promise(resolve => ctx.server.listen(0, '127.0.0.1', resolve));
+    t.diagnostic('Rev6 loopback port ' + ctx.server.address().port);
     async function get(route) {
       const r = await fetch('http://127.0.0.1:' + ctx.server.address().port + '/api/' + route,
         { signal: AbortSignal.timeout(3000) });
