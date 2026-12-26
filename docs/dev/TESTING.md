@@ -54,6 +54,10 @@ flowchart LR
 | **Rev6 边界与状态观测** | `v034-rev6-controls.test.mjs`、`v034-rev6-http.test.mjs`、`v034-rev6-static.test.mjs`、`v034-rev6-status.test.mjs` | 观测桩与轨迹匹配、HTTP 首次访问（Linux）、静态与本地索引边界、内存/文件/错误状态观测（Linux） |
 | **授权根、导出、脱敏与诊断** | `v034-a4-auth-roots.test.mjs`、`v034-audit.test.mjs`、`v034-b1a-no-timestamps.test.mjs`、`v034-redact-mask-idempotency.test.mjs`、`v034-release-gaps.test.mjs`、`v034-release-repair.test.mjs`、`v034-unified-diagnostics.test.mjs` | 授权根与 `/api/fs/roots` 展示裁剪、截断预览丢弃残尾行与取消保留进度（`A-02` Linux）、`--no-timestamps` 省略 3 个 frontmatter 字段、已脱敏掩码幂等、FTS 能力与路径脱敏（部分 Linux）、`doctor`/HTTP `fts5Supported` 独立探测、统一健康快照无 getter/SQLite 副作用 |
 
+A3b.2 在取消后重新搜索，要求使用本地 FTS5、文档和索引行完整，工作池关闭后索引目录内无 `.creating` 残留。
+
+Linux 的八个 A-L1 用例（`raw-main`、`raw-shm`、`E1`、`E2`、`E3`、`E7`、`E6-abort`、`E6-identify`）依赖 Python 进程通过 `/proc/locks` 匹配 SQLite 对端的主文件和共享内存锁。读取失败时检查 procfs 权限。找不到匹配记录时核对 PID 命名空间、overlayfs 设备号映射和实际锁行为。两种情况都保留失败，在支持的 Linux 宿主上逐项复验，不能因在容器内运行就跳过或判为通过。
+
 辅助桩位于 `test/helpers/`（9 份：`rev6-matrix.mjs`、`rev6-observe.cjs`、`rev6-slice1-entry.mjs`、`s2-lock.py` [Linux + Python 3]、`s2-newcomer.mjs`、`s2-observe.mjs`、`s2-peer.mjs`、`s2-race.mjs`、`s3-observe.cjs`）。
 
 ## 3. 模拟测试沙箱（Simulation Environment）使用指南

@@ -6,6 +6,8 @@ All notable changes to `agent-archive-viewer` are documented in this file.
 
 ### Fixed
 
+- Recover interrupted cold index creation by tracking the worker's temporary file and newly linked database. Cleanup preserves a completed database and removes unfinished files before the next search retries initialization.
+
 - Fix `lib/core/redact.mjs` idempotency when an unclosed quoted secret collides on the same line with a subsequent quoted or scheme-prefixed key (`inlinePlan` now extends the prior quoted span when `prev.quote && start < prev.end`, preserving quote balance without leaving unclosed `[REDACTED]` fragments that mutate on a second pass). Add `test/v036-redact-boundaries.test.mjs` covering nested escaped quotes (odd/even backslash runs), unclosed quotes, overlapping/mixed JSON + CLI keys, offset mapping, and linear-time scaling.
 - Harden `.github/workflows/release.yml`:
   - Bind the public `release` job to the `public-release` GitHub Environment (gated to `offzen/agent-archive-viewer` with `private == false`), and split private release-candidate tarball verification into a separate read-only `package-rc` job with no environment requirement.

@@ -15,7 +15,11 @@ try:
         if line != stage:
             raise RuntimeError((stage, line))
         if not held:
-            records = [row.split() for row in open('/proc/locks')]
+            try:
+                with open('/proc/locks') as locks:
+                    records = [row.split() for row in locks]
+            except OSError as exc:
+                raise RuntimeError(f'A-L1 {case}: cannot read /proc/locks; check procfs access') from exc
             for filename, low, high in [(db, 0x40000002, 0x400001ff), (db+'-shm', 123, 127)]:
                 fd = os.open(filename, os.O_RDWR)
                 st = os.fstat(fd)
@@ -28,7 +32,10 @@ try:
                     if (int(a, 16), int(b, 16), int(ino)) == key and int(row[6]) <= high and int(row[7]) >= low:
                         matches.append(max(low, int(row[6])))
                 if not matches:
-                    raise RuntimeError(('no peer lock', key, low))
+                    raise RuntimeError(
+                        f'A-L1 {case}: no peer lock in /proc/locks for {key} at {low}..{high}; '
+                        'check PID namespace and overlayfs device mapping, then verify SQLite locking'
+                    )
                 held.append((fd, filename, st, matches[0]))
                 print(json.dumps([p.pid, key, matches[0]]))
         acquired = []
