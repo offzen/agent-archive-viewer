@@ -477,6 +477,8 @@ test('A2.11 (AUD-034-21): >4-char repeating units, punctuation/whitespace/escape
 
   for (const unit of longAndPunctUnits) {
     const pat = `(?:${unit}){1,100}(?:${unit}){1,100}(?:${unit}){1,100}Q`;
+    // This rejection must not depend on processor speed or timer resolution.
+    assert.throws(() => compileUserRegex(pat, 'i'), { statusCode: 400, code: 'REGEX_UNSAFE' });
     const start = performance.now();
     assert.throws(
       () => assertRegexFastOnProbes(compileUserRegex(pat, 'i'), pat),
