@@ -590,6 +590,7 @@
     $('tabSessions').textContent = t('tabSessions');
     $('tabFiles').textContent = t('tabFiles');
     $('btnBrowseWs').textContent = t('browseWs');
+    if ($('btnResume')) $('btnResume').textContent = t('copyResume');
     $('btnCopyId').textContent = t('copyId');
     $('btnExport').textContent = t('exportMd');
     if ($('lblExportFm')) $('lblExportFm').textContent = t('exportFmLabel');
@@ -1352,6 +1353,7 @@
     $('btnOutline').classList.add('vk-hidden');
     $('btnInFind').classList.add('vk-hidden');
     $('btnCopyId').classList.add('vk-hidden');
+    $('btnResume')?.classList.add('vk-hidden');
     setExportControlsVisible(false);
 
     const box = $('messages');
@@ -1949,6 +1951,7 @@
       el.addEventListener('click', () => {
         const target = $('messages').querySelector(`article[data-msg-idx="${el.dataset.midx}"]`);
         if (target) {
+          revealMessage(target);
           target.scrollIntoView({ behavior: smoothScrollBehavior(), block: 'start' });
           target.classList.add('aav-flash');
           setTimeout(() => target.classList.remove('aav-flash'), 900);
@@ -1963,12 +1966,19 @@
     $('btnOutline').classList.toggle('primary', state.showOutline);
   }
 
+  function revealMessage(node) {
+    for (let parent = node.closest?.('details'); parent; parent = parent.parentElement?.closest('details')) {
+      parent.open = true;
+    }
+  }
+
   function focusInFindHit(delta) {
     if (!state.inFindHits.length) return;
     state.inFindHits.forEach(h => h.classList.remove('vk-find-cur'));
     state.inFindIdx = (state.inFindIdx + delta + state.inFindHits.length) % state.inFindHits.length;
     const cur = state.inFindHits[state.inFindIdx];
     cur.classList.add('vk-find-cur');
+    revealMessage(cur);
     cur.scrollIntoView({ block: 'center' });
     $('inFindCount').textContent = `${state.inFindIdx + 1} / ${state.inFindHits.length}`;
   }
@@ -2031,6 +2041,7 @@
         el.classList.add('active');
         const target = container.querySelector(`[data-doc-heading-idx="${el.dataset.hidx}"]`);
         if (target) {
+          revealMessage(target);
           target.scrollIntoView({ behavior: smoothScrollBehavior(), block: 'start' });
         }
       });
@@ -2112,6 +2123,7 @@
     $('btnRecall').classList.add('vk-hidden');
     $('recallRestartWrap').classList.add('vk-hidden');
     $('btnCopyId').classList.add('vk-hidden');
+    $('btnResume')?.classList.add('vk-hidden');
     setExportControlsVisible(false);
     $('btnOutline').classList.remove('vk-hidden');
     $('btnInFind').classList.remove('vk-hidden');
@@ -2326,6 +2338,18 @@
       }
     };
 
+    const resume = $('btnResume');
+    if (resume) {
+      const prefix = sourceId === 'claude' ? 'claude --resume ' : sourceId === 'codex' ? 'codex resume ' : '';
+      const canResume = prefix && d.resumeCommand === prefix + d.id && /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/i.test(d.id);
+      resume.classList.toggle('vk-hidden', !canResume);
+      resume.onclick = canResume ? async () => {
+        try {
+          await navigator.clipboard.writeText(d.resumeCommand);
+          showToast(t('resumeCopied'));
+        } catch { showToast(t('copyFailed')); }
+      } : null;
+    }
     $('btnCopyId').onclick = () => {
       navigator.clipboard?.writeText(d.id);
       showToast(t('copiedId'));
@@ -2348,7 +2372,7 @@
     }
 
     const baseDir = d.workspace && (d.workspace.startsWith('/') || /^[A-Za-z]:[\\/]/.test(d.workspace)) ? d.workspace : '';
-    const msgsHtml = msgs.map((m, idx) => {
+    const articles = msgs.map((m, idx) => {
       const rendered = global.ViewerKit.renderMarkdownHtml(m.text, {
         breaks: sourceId === 't3',
         baseDir,
@@ -2370,7 +2394,27 @@
           <div class="msg-body vk-md">${rendered.html}</div>
         </article>
       `;
-    }).join('');
+    });
+    let msgsHtml = '';
+    let turn = 0;
+    let inTurn = false;
+    for (let i = 0; i < msgs.length; i++) {
+      const m = msgs[i];
+      if (m.role === 'user' && msgs.length >= 20) {
+        if (inTurn) msgsHtml += '</details>';
+        msgsHtml += `<details class="reader-turn" open><summary>${esc(t('turnLabel', { n: ++turn }))}</summary>`;
+        inTurn = true;
+      }
+      if (sourceId === 't3' && m.role === 'assistant' && m.runId) {
+        const start = i;
+        while (msgs[i + 1]?.role === 'assistant' && msgs[i + 1].runId === m.runId) i++;
+        if (start < i) {
+          msgsHtml += `<details class="turn-progress"><summary>${esc(t('turnProgress'))} (${i - start})</summary>${articles.slice(start, i).join('')}</details>`;
+        }
+      }
+      msgsHtml += articles[i];
+    }
+    if (inTurn) msgsHtml += '</details>';
 
     let activeBannerHtml = '';
     if (d.activeRun) {
@@ -2656,6 +2700,7 @@
     $('recallRestartWrap').classList.add('vk-hidden');
     $('btnOutline').classList.add('vk-hidden');
     $('btnCopyId').classList.add('vk-hidden');
+    $('btnResume')?.classList.add('vk-hidden');
     setExportControlsVisible(false);
     const box = $('messages');
 
@@ -2718,6 +2763,7 @@
       $('btnOutline').classList.add('vk-hidden');
       $('btnInFind').classList.add('vk-hidden');
       $('btnCopyId').classList.add('vk-hidden');
+      $('btnResume')?.classList.add('vk-hidden');
       setExportControlsVisible(false);
       $('vTitle').textContent = `⚖️ 3-Way Hybrid RRF Comparison: "${q}"`;
       $('vSub').textContent = `FTS5 ${data.timings.docs}ms | Vector ${data.timings.semantic}ms | Hybrid ${data.timings.hybrid}ms`;
@@ -2768,6 +2814,7 @@
     $('btnOutline').classList.add('vk-hidden');
     $('btnInFind').classList.add('vk-hidden');
     $('btnCopyId').classList.add('vk-hidden');
+    $('btnResume')?.classList.add('vk-hidden');
     setExportControlsVisible(false);
     $('vTitle').textContent = '🔬 MCP JSON-RPC Inspector';
     $('vSub').textContent = `Transport: ${mcp.transport || 'stdio'} · Profile: ${mcp.profile || '-'} · tools/list: ${mcp.toolsListSupported ? 'supported' : 'guarded'}`;

@@ -434,3 +434,7 @@ table.cmp-table tr:hover td { background: var(--panel2); cursor: pointer; }
   .source-bar { min-width: 105px; }
   #moreSources { width: 94px; }
 }
+.reader-turn > summary, .turn-progress > summary {
+  cursor: pointer; color: var(--muted); font-size: 13px; padding: 8px 12px;
+}
+.reader-turn > summary { border-top: 1px solid var(--border); font-weight: 600; }
