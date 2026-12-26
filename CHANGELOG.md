@@ -2,6 +2,13 @@
 
 All notable changes to `agent-archive-viewer` are documented in this file.
 
+## [0.3.7] - Unreleased
+
+- Refresh catalogs in the background, reuse summaries and isolate unavailable sources. Filter by workspace before pagination.
+- Open `owner/repo:path` in a split view from a session. The configured repository must match uniquely and the resolved file must stay inside it.
+- Use the keyboard to switch overflow sources, fold long conversations and copy native resume commands. Favorites are in the sidebar and MCP actions are next to search.
+- Improve Markdown export and metadata handling, distinguish workspaces without a working directory, and retry MCP connections. Public release preflight verifies main ancestry before CI lookup.
+
 ## [0.3.6] - 2026-12-25
 
 ### Fixed

@@ -1,6 +1,6 @@
 # Agent Archive Viewer 配置与技术参考手册（Configuration & Reference Manual）
 
-> 适用版本：`v0.3.6`（Node.js `>=22.16.0`，零外部 npm 运行时依赖）
+> 适用版本：`v0.3.7`（Node.js `>=22.16.0`，零外部 npm 运行时依赖）
 > 新手 3 分钟安装启动、SSH 端口转发、Web 界面全功能导览、快捷键与排障 FAQ 请先阅读 **[用户操作手册（USER-GUIDE.md）](USER-GUIDE.md)**。
 
 ---
@@ -386,3 +386,9 @@ node bin/dsh-recall.mjs <session-id> --dsh-root /srv/dsh [--service dsh.service]
 1. **网络与浏览器防护**：默认回环 `127.0.0.1`；非回环强制 `--auth-token`（`timingSafeEqual` 校验，HTTPS/反向代理下自动附加 `Secure` Cookie 属性）；全局严格 CSP（`script-src 'self'`）、`POST` CSRF 头校验，以及外部 IDE 深链 URI 协议白名单与 POSIX Shell 单引号转义。
 2. **文件沙箱与全链路脱敏**：每次访问先执行 `fs.realpathSync` 校验根边界；宽目录守卫（`getBroadRoots()` / `isBroadRoot()`）默认拒绝 `/`、`/root`、`/home`、`/Users`、`$HOME` 等宽目录；前后端同步实施路径感知敏感文件拦截（覆盖 `.env*` 但放行 `.env.example` / `*.sample` 安全模板，拦截 `*.key`、`*.pem`、`*.tfvars`、`*.local.json`、`.mcp.json`、`claude_desktop_config.json`、`.kube/config`、`.aws/credentials`、`.docker/config.json`、`.ssh/config`、`service-account*.json`、`auth.json`、`credentials.json`、`settings.json`、`statev2.sqlite`、`.npmrc`、`.git-credentials` 及含 POSIX `\` / `\n` 的变体文件名）强制返回 `403`；所有会话正文、会话标题、Markdown 导出 Frontmatter、工作区文本读取、本地派生索引以及 MCP 检索/文档/调试返回文本均经过线性时间统一脱敏（支持带引号及内部 `\"` 转义的 JSON/YAML 键值脱敏，同时保留 40 位 Git SHA 与数值型 Token 计数不误伤）。
 3. **DSH 冷归档边界说明**：本地 DSH 检索优先查询 `state/.dsh/session-query.sqlite`（覆盖活跃热会话全文）与 `cold-catalog.sqlite` 摘要，仍不会在单次请求中实时解压上千个冷归档 `.v4.jsonl.zstd`；如需跨全量历史冷归档与多 Git 仓库做中文分词或语义召回，请通过 `🔌 扩展检索` 挂载 `gitea-search-mcp`。
+
+## v0.3.7 阅读与文件
+
+在会话中选择 `owner/repo:path` 可并排阅读文件。先将仓库目录加入 workspaceRoots，规范路径末两段需与 owner/repo 唯一匹配。找不到、匹配多个仓库、敏感文件或链接指向仓库外时会提示原因，并保留当前阅读位置。
+
+可在侧栏打开收藏，在搜索区访问 MCP。窄屏用“更多源”切换来源。工作区过滤先于分页。长会话可折叠轮次，T3 连续进度折叠后保留最终回复。复制续接命令不会执行它。

@@ -1,6 +1,6 @@
 # Agent Archive Viewer 用户操作手册（零门槛快速上手与界面导览）
 
-> 适用版本：`v0.3.6` · 运行环境：Node.js `>=22.16.0`（零外部 npm 依赖，100% 离线前端）
+> 适用版本：`v0.3.7` · 运行环境：Node.js `>=22.16.0`（零外部 npm 依赖，100% 离线前端）
 > 完整 CLI 参数、环境变量、JSON 配置键与 HTTP API 字典请查阅 **[配置与技术参考手册（MANUAL.md）](MANUAL.md)**。
 
 ---
@@ -267,3 +267,9 @@ node bin/archive-viewer.mjs mcp link ~/gitea-search-mcp \
 
 - **[配置与技术参考手册（docs/MANUAL.md）](MANUAL.md)**：系统模块架构、完整 CLI 参数/环境变量全表、8 大数据源底层适配矩阵、协议中立 MCP `argMap` 自定义配置、HTTP API 速查表与安全边界说明。
 - **[项目总览（README.md）](../README.md)**：功能概览与英文快速参考。
+
+## v0.3.7 阅读与文件
+
+在会话中选择 `owner/repo:path` 可并排阅读文件。先将仓库目录加入 workspaceRoots，规范路径末两段需与 owner/repo 唯一匹配。找不到、匹配多个仓库、敏感文件或链接指向仓库外时会提示原因，并保留当前阅读位置。
+
+可在侧栏打开收藏，在搜索区访问 MCP。窄屏用“更多源”切换来源。工作区过滤先于分页。长会话可折叠轮次，T3 连续进度折叠后保留最终回复。复制续接命令不会执行它。

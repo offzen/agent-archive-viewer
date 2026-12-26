@@ -54,3 +54,14 @@ docker run --rm --entrypoint node agent-archive-viewer:rc -e 'import fs from "no
      2. **`ci`**：复用 `./.github/workflows/ci.yml` 跑满 Ubuntu / macOS / Windows 全套门禁；
      3. **`release`**：生成 `agent-archive-viewer-X.Y.Z.tgz` + `SHA256SUMS` 并校验版本与文件隔离。在检出目录之外安装同一份压缩包，验证 CLI 版本、doctor、serve、健康检查、静态资源和检索，且核对安装前后 SHA-256。随后调用 `actions/attest-build-provenance@v2` 签发官方 Sigstore 证明，随后分两步创建 GitHub Release（从 `CHANGELOG.md` 提取对应章节说明）并上传 `.tgz` 与 `SHA256SUMS` 制品。
    - 已发布的公开 Tag 永久不可覆盖或删除。
+
+## 公开发布前核验
+
+在打标签前读取现有环境，并确认必审人包含指定维护者。环境缺失、读取失败或规则为空时停止。工作流引用不存在的环境可能自动创建一个没有审批规则的环境。
+
+```bash
+gh api repos/offzen/agent-archive-viewer/environments/public-release \
+  --jq '[.protection_rules[] | select(.type == "required_reviewers") | .reviewers[].reviewer.login] | index("offzen") != null' | grep -Fx true
+```
+
+公开标签必须指向 origin/main 的祖先（含当前提交）。获取 main 或祖先校验失败时终止。Actions API 不可用时仍须运行完整 CI。私有预演分支独立验证。
