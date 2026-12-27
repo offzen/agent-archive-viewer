@@ -194,24 +194,26 @@ test('parseSessionLink supports T3 UUID/mcp:launch/delegated-task, DSH schemes, 
   const { VK } = loadViewerKit();
   assert.equal(typeof VK.parseSessionLink, 'function');
 
+  const plain = obj => (obj ? { source: obj.source, id: obj.id } : obj);
+
   // T3 UUID
   assert.deepEqual(
-    VK.parseSessionLink('t3-thread://v2/env-1/11111111-2222-4333-8444-555555555555'),
+    plain(VK.parseSessionLink('t3-thread://v2/env-1/11111111-2222-4333-8444-555555555555')),
     { source: 't3', id: '11111111-2222-4333-8444-555555555555' },
   );
   // T3 mcp:launch:<hex>
   assert.deepEqual(
-    VK.parseSessionLink('t3-thread://v2/6a8925b2-395c-4e9d-8ff5-a294207e2a10/mcp:launch:42c9dd95a2b3c4d5'),
+    plain(VK.parseSessionLink('t3-thread://v2/6a8925b2-395c-4e9d-8ff5-a294207e2a10/mcp:launch:42c9dd95a2b3c4d5')),
     { source: 't3', id: 'mcp:launch:42c9dd95a2b3c4d5' },
   );
   // T3 percent-encoded mcp:launch
   assert.deepEqual(
-    VK.parseSessionLink('t3-thread://v2/env/mcp%3Alaunch%3Adeadbeef0123?tab=chat#top'),
+    plain(VK.parseSessionLink('t3-thread://v2/env/mcp%3Alaunch%3Adeadbeef0123?tab=chat#top')),
     { source: 't3', id: 'mcp:launch:deadbeef0123' },
   );
   // T3 delegated-task
   assert.deepEqual(
-    VK.parseSessionLink('t3-thread://v2/env/delegated-task:abc-123_def'),
+    plain(VK.parseSessionLink('t3-thread://v2/env/delegated-task:abc-123_def')),
     { source: 't3', id: 'delegated-task:abc-123_def' },
   );
   // Backward-compatible parseThreadHref
@@ -226,25 +228,25 @@ test('parseSessionLink supports T3 UUID/mcp:launch/delegated-task, DSH schemes, 
 
   // DSH schemes
   assert.deepEqual(
-    VK.parseSessionLink('dsh-session://session-11111111-2222-4333-8444-555555555555'),
+    plain(VK.parseSessionLink('dsh-session://session-11111111-2222-4333-8444-555555555555')),
     { source: 'dsh', id: 'session-11111111-2222-4333-8444-555555555555' },
   );
   assert.deepEqual(
-    VK.parseSessionLink('dsh-session://abcdef1234567890'),
+    plain(VK.parseSessionLink('dsh-session://abcdef1234567890')),
     { source: 'dsh', id: 'abcdef1234567890' },
   );
   assert.deepEqual(
-    VK.parseSessionLink('dsh://session/session-11111111-2222-4333-8444-555555555555'),
+    plain(VK.parseSessionLink('dsh://session/session-11111111-2222-4333-8444-555555555555')),
     { source: 'dsh', id: 'session-11111111-2222-4333-8444-555555555555' },
   );
 
   // In-app relative deep links
   assert.deepEqual(
-    VK.parseSessionLink('/?src=dsh&sid=session-11111111-2222-4333-8444-555555555555'),
+    plain(VK.parseSessionLink('/?src=dsh&sid=session-11111111-2222-4333-8444-555555555555')),
     { source: 'dsh', id: 'session-11111111-2222-4333-8444-555555555555' },
   );
   assert.deepEqual(
-    VK.parseSessionLink('/?src=t3&sid=mcp%3Alaunch%3Aabc123def456'),
+    plain(VK.parseSessionLink('/?src=t3&sid=mcp%3Alaunch%3Aabc123def456')),
     { source: 't3', id: 'mcp:launch:abc123def456' },
   );
 });
@@ -367,7 +369,7 @@ test('bindContainerInteractions routes session links with (id, source) and falls
 
 test('app.js generalizes session link routing to openLinkedSession and preserves __all__ view and fallback copy', () => {
   assert.match(APP_SRC, /async function openLinkedSession\s*\(\s*source\s*,\s*id\s*\)/);
-  assert.match(APP_SRC, /state\.activeSource\s*!==\s*'__all__'\s*&&\s*state\.activeSource\s*!==\s*source/);
+  assert.match(APP_SRC, /state\.activeSource\s*!==\s*'__all__'\s*&&\s*state\.activeSource\s*!==\s*(?:source|src)/);
   assert.match(APP_SRC, /onOpenThread:\s*\(tid,\s*source(?:\s*=\s*'t3')?\)\s*=>\s*openLinkedSession\(source,\s*tid\)/);
   assert.match(APP_SRC, /openLinkedSession\('t3',\s*d\.parentThreadId\)/);
   assert.match(APP_SRC, /vkSessionSourceMissing/);
