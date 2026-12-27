@@ -2,13 +2,14 @@
 
 All notable changes to `agent-archive-viewer` are documented in this file.
 
-## [0.3.7] - Unreleased
+## [0.3.7] - 2026-12-28
 
 - Refresh catalogs in the background, reuse summaries and isolate unavailable sources. Filter by workspace before pagination.
 - Open `owner/repo:path` in a split view from a session. The configured repository must match uniquely and the resolved file must stay inside it.
 - Jump directly to linked T3 and DSH sessions from `t3-thread://` (including `mcp:launch:` and `delegated-task:` IDs), `dsh-session://`, `dsh://session/`, relative `/?src=<t3|dsh>&sid=<id>` links, and bare `t3-thread://...` / `session-<uuid>` references. Unconfigured or failed targets copy the ID and show a toast instead of silently dropping the click.
 - Use the keyboard to switch overflow sources, fold long conversations and copy native resume commands. Favorites are in the sidebar and MCP actions are next to search.
 - Improve Markdown export and metadata handling, distinguish workspaces without a working directory, and retry MCP connections. Public release preflight verifies main ancestry before CI lookup.
+- Release date note: if the public release is delayed, re-verify the release date before pushing the public tag.
 
 ## [0.3.6] - 2026-12-25
 

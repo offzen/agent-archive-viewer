@@ -273,3 +273,5 @@ node bin/archive-viewer.mjs mcp link ~/gitea-search-mcp \
 在会话中选择 `owner/repo:path` 可并排阅读文件。先将仓库目录加入 workspaceRoots，规范路径末两段需与 owner/repo 唯一匹配。找不到、匹配多个仓库、敏感文件或链接指向仓库外时会提示原因，并保留当前阅读位置。
 
 可在侧栏打开收藏，在搜索区访问 MCP。窄屏用“更多源”切换来源。工作区过滤先于分页。长会话可折叠轮次，T3 连续进度折叠后保留最终回复。复制续接命令不会执行它。
+
+会话内支持 `t3-thread://`（含 `mcp:launch:` / `delegated-task:` ID）、`dsh-session://`、`dsh://session/` 及裸 `session-<uuid>` 跨会话链接跳转。缺失源或打开失败时不会静默丢弃点击，而是提示并复制该会话 ID。

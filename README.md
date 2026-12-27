@@ -27,6 +27,7 @@ Zero-dependency, local-first Web workbench and CLI for browsing and full-text se
 
 - Refresh catalogs in the background, reuse summaries and isolate unavailable sources. Filter by workspace before pagination.
 - Open `owner/repo:path` in a split view from a session. The configured repository must match uniquely and the resolved file must stay inside it.
+- Jump directly to linked T3 and DSH sessions from `t3-thread://` (including `mcp:launch:` and `delegated-task:` IDs), `dsh-session://`, `dsh://session/`, `/?src=<t3|dsh>&sid=<id>` and bare `session-<uuid>` links; unconfigured sources or failed opens show a toast and copy the ID.
 - Use the keyboard to switch overflow sources, fold long conversations and copy native resume commands. Favorites are in the sidebar and MCP actions are next to search.
 - Improve Markdown export and metadata handling, distinguish workspaces without a working directory, and retry MCP connections. Public release preflight verifies main ancestry before CI lookup.
 
