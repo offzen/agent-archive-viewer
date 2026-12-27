@@ -29,6 +29,8 @@
     vkServicePathTitle: 'System/non-allowlisted path: {path} — click to copy path',
     vkOpenThreadTitle: 'Open session {id} in Archive Viewer',
     vkCopiedThread: 'Copied Thread ID: {id}',
+    vkSessionSourceMissing: 'Source {source} is not configured; copied ID: {id}',
+    vkSessionOpenFailed: 'Failed to open {source} session ({err}); copied ID: {id}',
     vkCopiedServicePath: 'System/non-allowlisted path copied: {path}',
     vkLines: '{n} lines',
     vkTruncated: 'Truncated (>2 MB)',
@@ -746,10 +748,68 @@
     return { path: pathPart, line };
   }
 
+  const DSH_SESSION_ID_RE = /^(session-)?[0-9a-fA-F-]{8,64}$/;
+  const T3_SESSION_ID_RE = /^[A-Za-z0-9._:-]+$/;
+  const T3_MAX_ID_LEN = 256;
+
+  function safeDecodeSessionId(raw) {
+    try {
+      return decodeURIComponent(raw);
+    } catch {
+      return null;
+    }
+  }
+
+  function isValidT3SessionId(id) {
+    if (!id || id.length > T3_MAX_ID_LEN) return false;
+    if (/[\x00-\x1f\x7f\s/\\]/.test(id)) return false;
+    if (id === '.' || id.includes('..')) return false;
+    return T3_SESSION_ID_RE.test(id);
+  }
+
+  function parseSessionLink(href) {
+    if (!href || typeof href !== 'string') return null;
+    const raw = href.trim();
+    if (!raw) return null;
+
+    const t3Match = raw.match(/^t3-thread:\/\/v\d+\/[^/]+\/([^/?#]+)(?:[?#].*)?$/i);
+    if (t3Match) {
+      const id = safeDecodeSessionId(t3Match[1]);
+      return isValidT3SessionId(id) ? { source: 't3', id } : null;
+    }
+
+    const dshMatch = raw.match(/^(?:dsh-session:\/\/|dsh:\/\/session\/)([^/?#]+)(?:[?#].*)?$/i);
+    if (dshMatch) {
+      const id = safeDecodeSessionId(dshMatch[1]);
+      return id && DSH_SESSION_ID_RE.test(id) ? { source: 'dsh', id } : null;
+    }
+
+    if (raw.startsWith('/?') || raw.startsWith('./?')) {
+      const qStart = raw.indexOf('?') + 1;
+      const hashIdx = raw.indexOf('#', qStart);
+      const query = hashIdx >= 0 ? raw.slice(qStart, hashIdx) : raw.slice(qStart);
+      const qs = new URLSearchParams(query);
+      const src = (qs.get('src') || '').trim().toLowerCase();
+      const sid = (qs.get('sid') || '').trim();
+      if (src === 't3' && isValidT3SessionId(sid)) return { source: 't3', id: sid };
+      if (src === 'dsh' && DSH_SESSION_ID_RE.test(sid)) return { source: 'dsh', id: sid };
+      return null;
+    }
+
+    return null;
+  }
+
   function parseThreadHref(href) {
-    if (!href) return null;
-    const m = String(href).trim().match(/^t3-thread:\/\/v\d+\/[^/]+\/([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})$/i);
-    return m ? m[1] : null;
+    const parsed = parseSessionLink(href);
+    return parsed && parsed.source === 't3' ? parsed.id : null;
+  }
+
+  function decorateSessionAnchor(a, parsed) {
+    a.classList.add('vk-thread-link');
+    a.setAttribute('data-vk-thread-id', parsed.id);
+    a.setAttribute('data-vk-session-source', parsed.source);
+    a.setAttribute('href', '#');
+    a.setAttribute('title', vt('vkOpenThreadTitle', { id: parsed.id }));
   }
 
   function decoratePathAnchor(a, parsed) {
@@ -768,7 +828,7 @@
     }
   }
 
-  const SAFE_URI_REGEXP = /^(?:(?:(?:f|ht)tps?|file|t3-thread|t3-context|mailto|tel|callto|sms|cid|xmpp):|[A-Za-z]:[\\/]|[^/:\\]+\.[A-Za-z0-9]{1,10}:\d+|[^a-z]|[a-z+.\-]+(?:[^a-z+.\-:]|$))/i;
+  const SAFE_URI_REGEXP = /^(?:(?:(?:f|ht)tps?|file|t3-thread|t3-context|dsh-session|dsh|mailto|tel|callto|sms|cid|xmpp):|[A-Za-z]:[\\/]|[^/:\\]+\.[A-Za-z0-9]{1,10}:\d+|[^a-z]|[a-z+.\-]+(?:[^a-z+.\-:]|$))/i;
 
   function isSafeClientRegex(pattern) {
     const s = String(pattern || '');
@@ -791,7 +851,7 @@
     if (global.DOMPurify && typeof global.DOMPurify.sanitize === 'function') {
       htmlStr = global.DOMPurify.sanitize(htmlStr, {
         ALLOWED_URI_REGEXP: SAFE_URI_REGEXP,
-        ADD_ATTR: ['target', 'data-vk-path', 'data-vk-line', 'data-vk-kind', 'data-vk-thread-id', 'data-mermaid-src'],
+        ADD_ATTR: ['target', 'data-vk-path', 'data-vk-line', 'data-vk-kind', 'data-vk-thread-id', 'data-vk-session-source', 'data-mermaid-src'],
       });
     }
     const tmp = document.createElement('div');
@@ -836,12 +896,9 @@
     // 3. Classify links
     tmp.querySelectorAll('a[href]').forEach(a => {
       const href = a.getAttribute('href') || '';
-      const threadId = parseThreadHref(href);
-      if (threadId) {
-        a.classList.add('vk-thread-link');
-        a.setAttribute('data-vk-thread-id', threadId);
-        a.setAttribute('href', '#');
-        a.setAttribute('title', vt('vkOpenThreadTitle', { id: threadId }));
+      const sessionLink = parseSessionLink(href);
+      if (sessionLink) {
+        decorateSessionAnchor(a, sessionLink);
         return;
       }
       const parsed = parseFileHref(href, baseDir);
@@ -865,10 +922,17 @@
     return { html: tmp.innerHTML, headings };
   }
 
+  const BARE_SESSION_HINT_RE = /(?:t3-thread:\/\/v\d+\/|session-[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})/i;
   const BARE_PATH_HINT_RE = /(?:file:\/\/|\/(?:root|opt|data|etc|srv|home|Users|Volumes|private|var\/www|usr\/local\/bin)\/)/;
-  const BARE_PATH_RE = /(?:^|[\s(`"'\[：:（(「『【、，。;])((?:file:\/\/)?\/(?:root|opt|data|etc|srv|home|Users|Volumes|private|var\/www|usr\/local\/bin)\/[A-Za-z0-9._/@+-]+(?::\d+(?::\d+)?)?(?:#L\d+(?:-L?\d+)?)?)/g;
+  const BARE_PREFIX_SRC = /(?:^|[\s(`"'\[：:（(「『【、，。;])/.source;
+  const BARE_T3_SRC = BARE_PREFIX_SRC + /(t3-thread:\/\/v\d+\/[^/\s<>)"'\]、，。；：]+\/[^\s<>)"'\]、，。；：]+)/.source;
+  const BARE_DSH_SRC = BARE_PREFIX_SRC + /(session-[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})(?![0-9a-fA-F-])/.source;
+  const BARE_PATH_BODY_SRC = /((?:file:\/\/)?\/(?:root|opt|data|etc|srv|home|Users|Volumes|private|var\/www|usr\/local\/bin)\/[A-Za-z0-9._/@+-]+(?::\d+(?::\d+)?)?(?:#L\d+(?:-L?\d+)?)?)/.source;
+  const BARE_PATH_RE = new RegExp(BARE_PREFIX_SRC + BARE_PATH_BODY_SRC, 'g');
+  const BARE_REPO_REF_SRC = BARE_PREFIX_SRC + /([\w.-]+\/[\w.-]+:[\w.@+-]+(?:\/[\w.@+-]+)*)/.source;
 
-  const SESSION_PATH_RE = new RegExp(BARE_PATH_RE.source + '|' + /(?:^|[\s(`"'\[：:（「『【、，。;])([\w.-]+\/[\w.-]+:[\w.@+-]+(?:\/[\w.@+-]+)*)/.source, 'g');
+  const LINKIFY_BASE_RE = new RegExp([BARE_T3_SRC, BARE_DSH_SRC, BARE_PATH_RE.source].join('|'), 'g');
+  const LINKIFY_WITH_REPO_RE = new RegExp([BARE_T3_SRC, BARE_DSH_SRC, BARE_PATH_RE.source, BARE_REPO_REF_SRC].join('|'), 'g');
 
   function linkifyTextNodes(rootEl, repositoryRefs) {
     if (typeof document?.createTreeWalker !== 'function' || typeof NodeFilter === 'undefined') return;
@@ -878,33 +942,51 @@
     while ((n = walker.nextNode())) {
       const p = n.parentElement;
       if (!p || p.closest('a, pre, script, style, button, .vk-mermaid-wrap')) continue;
-      if (n.nodeValue && (BARE_PATH_HINT_RE.test(n.nodeValue) || (repositoryRefs && n.nodeValue.includes(':')))) {
+      const val = n.nodeValue;
+      if (val && (BARE_SESSION_HINT_RE.test(val) || BARE_PATH_HINT_RE.test(val) || (repositoryRefs && val.includes(':')))) {
         nodes.push(n);
       }
     }
     for (const node of nodes) {
       const text = node.nodeValue;
-      const pattern = repositoryRefs ? SESSION_PATH_RE : BARE_PATH_RE;
+      const pattern = repositoryRefs ? LINKIFY_WITH_REPO_RE : LINKIFY_BASE_RE;
       let lastIdx = 0;
       const frag = document.createDocumentFragment();
       let changed = false;
       for (const m of text.matchAll(pattern)) {
         const full = m[0];
-        const token = m[1] || m[2];
+        const bareT3 = m[1];
+        const bareDsh = m[2];
+        const barePath = m[3];
+        const repoRef = m[4];
+        const token = bareT3 || bareDsh || barePath || repoRef;
+        if (!token) continue;
         const prefixLen = full.length - token.length;
         const start = m.index + prefixLen;
         const cleaned = token.replace(/[.,;!?)]+$/, '');
-        const ref = Boolean(m[2]);
-        const parsed = ref ? null : parseFileHref(cleaned);
-        if (!ref && !parsed) continue;
+        let sessionLink = null;
+        let parsed = null;
+        if (bareT3) {
+          sessionLink = parseSessionLink(cleaned);
+          if (!sessionLink) continue;
+        } else if (bareDsh) {
+          sessionLink = { source: 'dsh', id: cleaned };
+        } else if (!repoRef) {
+          parsed = parseFileHref(cleaned);
+          if (!parsed) continue;
+        }
         changed = true;
         if (start > lastIdx) frag.appendChild(document.createTextNode(text.slice(lastIdx, start)));
         const a = document.createElement('a');
-        if (ref) {
+        if (sessionLink) {
+          decorateSessionAnchor(a, sessionLink);
+        } else if (repoRef) {
           a.href = '#';
           a.classList.add('vk-file-link');
           a.dataset.vkRef = cleaned;
-        } else decoratePathAnchor(a, parsed);
+        } else {
+          decoratePathAnchor(a, parsed);
+        }
         a.textContent = cleaned;
         frag.appendChild(a);
         lastIdx = start + cleaned.length;
@@ -1017,9 +1099,10 @@
       if (threadLink) {
         ev.preventDefault();
         const tid = threadLink.getAttribute('data-vk-thread-id');
+        const source = threadLink.getAttribute('data-vk-session-source') || 't3';
         if (tid) {
           if (typeof opts.onOpenThread === 'function') {
-            opts.onOpenThread(tid);
+            opts.onOpenThread(tid, source);
           } else {
             navigator.clipboard?.writeText(tid);
             onToast?.(vt('vkCopiedThread', { id: tid }));
@@ -1798,6 +1881,7 @@
     SAFE_URI_REGEXP,
     SAFE_EDITOR_URI_RE,
     parseFileHref,
+    parseSessionLink,
     parseThreadHref,
     getUrlParams,
     syncUrlParams,

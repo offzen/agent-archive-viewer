@@ -510,7 +510,7 @@
         fileBrowser.selectRootForPath(fp);
       }
     },
-    onOpenThread: tid => openT3Thread(tid),
+    onOpenThread: (tid, source = 't3') => openLinkedSession(source, tid),
     onBrowseDir: dir => switchSidebar('files', dir),
     onToast: showToast,
   });
@@ -519,15 +519,21 @@
     workbench.openFile(filePath, { line, split: Boolean(fromSession && state.lastSession) });
   }
 
-  async function openT3Thread(tid) {
-    if (state.sources.some(s => s.id === 't3')) {
-      if (state.activeSource !== 't3') {
-        await selectSource('t3', { skipList: false });
-      }
-      await openSession('t3', tid);
-    } else {
-      navigator.clipboard?.writeText(tid);
-      showToast(t('copiedId') + ': ' + tid);
+  async function openLinkedSession(source, id) {
+    const src = source || 't3';
+    if (!id) return;
+    if (!state.sources.some(s => s.id === src)) {
+      navigator.clipboard?.writeText(id);
+      showToast(t('vkSessionSourceMissing', { source: src, id }));
+      return;
+    }
+    if (state.activeSource !== '__all__' && state.activeSource !== src) {
+      await selectSource(src, { skipList: false });
+    }
+    const res = await openSession(src, id, { suppressErrorToast: true });
+    if (!res?.ok && !res?.isAuth) {
+      navigator.clipboard?.writeText(id);
+      showToast(t('vkSessionOpenFailed', { source: src, id, err: res?.error || 'not found' }));
     }
   }
 
@@ -2220,7 +2226,7 @@
           articleEl,
           (fp, ln) => openFile(fp, ln, false),
           showToast,
-          { onOpenThread: tid => openT3Thread(tid) },
+          { onOpenThread: (tid, source = 't3') => openLinkedSession(source, tid) },
         );
       }
       global.ViewerKit.renderMermaidIn(box);
@@ -2238,7 +2244,7 @@
     }
   }
 
-  async function openSession(sourceId, sid, { preserveScroll = false } = {}) {
+  async function openSession(sourceId, sid, { preserveScroll = false, suppressErrorToast = false } = {}) {
     const viewSeq = ++mainViewReqSeq;
     const prevScrollTop = preserveScroll ? ($('messages')?.scrollTop || 0) : 0;
     setHelpModeUI(null);
@@ -2255,6 +2261,7 @@
       const r = await apiFetch(`/api/sources/${encodeURIComponent(sourceId)}/sessions/${encodeURIComponent(sid)}`);
       d = await readApiJson(r);
     } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
       if (viewSeq === mainViewReqSeq) {
         if (
           state.lastSession &&
@@ -2264,11 +2271,11 @@
         ) {
           renderedSessionViewSeq = viewSeq;
         }
-        if (!err?.isAuth) showToast(err instanceof Error ? err.message : String(err));
+        if (!err?.isAuth && !suppressErrorToast) showToast(msg);
       }
-      return;
+      return { ok: false, error: msg, isAuth: Boolean(err?.isAuth) };
     }
-    if (viewSeq !== mainViewReqSeq) return;
+    if (viewSeq !== mainViewReqSeq) return { ok: false, stale: true };
 
     const trackedTask = state.activeTasksMap?.get(`${sourceId}:${sid}`);
     if (trackedTask) {
@@ -2481,17 +2488,18 @@
     box.innerHTML = msgsHtml + activeBannerHtml;
     const parentBtn = box.querySelector?.('#btnOpenParentThread');
     if (parentBtn && d.parentThreadId) {
-      parentBtn.addEventListener('click', () => openT3Thread(d.parentThreadId));
+      parentBtn.addEventListener('click', () => openLinkedSession('t3', d.parentThreadId));
     }
 
     global.ViewerKit.bindContainerInteractions(box, (fp, ln) => openFile(fp, ln, true), showToast, {
-      onOpenThread: tid => openT3Thread(tid),
+      onOpenThread: (tid, source = 't3') => openLinkedSession(source, tid),
       onOpenReference: reference => workbench.openFile(null, { reference, split: true }),
     });
     global.ViewerKit.renderMermaidIn(box);
     box.scrollTop = preserveScroll ? prevScrollTop : 0;
     syncActiveTicker();
     if (state.showInFind && $('inFindInp').value.trim()) runInSessionFind();
+    return { ok: true };
   }
 
   /* ---------------- Quick File Opener (Ctrl+K / Ctrl+P) & Shortcuts Modal ---------------- */
@@ -2689,7 +2697,7 @@
     const rendered = global.ViewerKit.renderMarkdownHtml(markdownText, { breaks: false });
     box.innerHTML = `<article class="msg vk-readable-center"><div class="msg-body vk-md">${rendered.html}</div></article>`;
     global.ViewerKit.bindContainerInteractions(box, (fp, ln) => openFile(fp, ln, true), showToast, {
-      onOpenThread: tid => openT3Thread(tid),
+      onOpenThread: (tid, source = 't3') => openLinkedSession(source, tid),
     });
     global.ViewerKit.renderMermaidIn(box);
   }
