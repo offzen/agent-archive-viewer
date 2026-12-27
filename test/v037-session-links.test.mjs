@@ -423,18 +423,112 @@ test('bare linkifier handles mixed-case T3 links, absolute paths, and avoids con
   assert.doesNotMatch(res.html, /data-vk-session-source="dsh"/);
 });
 
-test('app.js generalizes session link routing to openLinkedSession and preserves __all__ view and fallback copy', () => {
-  assert.match(APP_SRC, /async function openLinkedSession\s*\(\s*source\s*,\s*id\s*\)/);
-  assert.match(APP_SRC, /state\.activeSource\s*!==\s*'__all__'\s*&&\s*state\.activeSource\s*!==\s*(?:source|src)/);
+test('app.js wires viewer and parent links to session navigation', () => {
   assert.match(APP_SRC, /onOpenThread:\s*\(tid,\s*source(?:\s*=\s*'t3')?\)\s*=>\s*openLinkedSession\(source,\s*tid\)/);
   assert.match(APP_SRC, /openLinkedSession\('t3',\s*d\.parentThreadId\)/);
-  assert.match(APP_SRC, /const navSeq\s*=\s*\+\+mainViewReqSeq;/);
-  assert.match(APP_SRC, /if\s*\(navSeq\s*!==\s*mainViewReqSeq\)\s*return;/);
-  assert.match(APP_SRC, /!res\?\.ok\s*&&\s*!res\?\.isAuth\s*&&\s*!res\?\.stale/);
-  assert.match(APP_SRC, /vkSessionSourceMissingNoCopy/);
-  assert.match(APP_SRC, /vkSessionOpenFailedNoCopy/);
-  assert.match(APP_SRC, /vkSessionSourceMissing/);
-  assert.match(APP_SRC, /vkSessionOpenFailed/);
   assert.match(I18N_SRC, /vkSessionSourceMissing:/);
   assert.match(I18N_SRC, /vkSessionOpenFailed:/);
+});
+
+function loadSessionNavigation() {
+  const toasts = [];
+  const ctx = vm.createContext({
+    state: {
+      sources: [{ id: 't3' }, { id: 'dsh' }],
+      activeSource: 't3',
+      selectedId: 'current',
+      selectedSource: 't3',
+      lastSession: { id: 'current', source: 't3' },
+    },
+    mainViewReqSeq: 1,
+    renderedSessionViewSeq: 1,
+    navigator: {},
+    t: key => key,
+    showToast: key => toasts.push(key),
+  });
+  vm.runInContext(APP_SRC.slice(
+    APP_SRC.indexOf('  async function safeCopySessionId('),
+    APP_SRC.indexOf('  function applyI18nLabels('),
+  ), ctx);
+  vm.runInContext(APP_SRC.slice(
+    APP_SRC.indexOf('  function canAutoRefreshRenderedSession('),
+    APP_SRC.indexOf('  function syncSessionListLiveBadges('),
+  ), ctx);
+  return { ctx, toasts };
+}
+
+test('missing source leaves the displayed session eligible for live refresh', async () => {
+  const { ctx, toasts } = loadSessionNavigation();
+  ctx.state.sources.pop();
+  assert.equal(ctx.canAutoRefreshRenderedSession(), true);
+  await ctx.openLinkedSession('dsh', 'target');
+  assert.deepEqual(toasts, ['vkSessionSourceMissingNoCopy']);
+  assert.equal(ctx.canAutoRefreshRenderedSession(), true);
+});
+
+test('newer navigation supersedes a link waiting for a source switch', async () => {
+  const { ctx } = loadSessionNavigation();
+  const opens = [];
+  let finishSwitch;
+  ctx.selectSource = (source, { skipList }) => {
+    assert.equal(source, 'dsh');
+    assert.equal(skipList, false);
+    return new Promise(resolve => { finishSwitch = resolve; });
+  };
+  ctx.openSession = async (source, id) => {
+    opens.push([source, id]);
+    return { ok: true, viewSeq: ++ctx.mainViewReqSeq };
+  };
+  const waiting = ctx.openLinkedSession('dsh', 'old');
+  await ctx.openLinkedSession('t3', 'new');
+  finishSwitch();
+  await waiting;
+  assert.deepEqual(opens, [['t3', 'new']]);
+});
+
+test('failed link keeps the all-sources list and reports the clipboard result', async () => {
+  const { ctx, toasts } = loadSessionNavigation();
+  ctx.state.activeSource = '__all__';
+  ctx.openSession = async (source, id, { suppressErrorToast }) => {
+    assert.equal(source, 'dsh');
+    assert.equal(id, 'target');
+    assert.equal(suppressErrorToast, true);
+    return { ok: false, error: 'not found', viewSeq: ++ctx.mainViewReqSeq };
+  };
+  const copied = [];
+  ctx.navigator.clipboard = { writeText: async id => { copied.push(id); } };
+  await ctx.openLinkedSession('dsh', 'target');
+  delete ctx.navigator.clipboard;
+  await ctx.openLinkedSession('dsh', 'target');
+  ctx.navigator.clipboard = { writeText: async () => { throw new Error('denied'); } };
+  await ctx.openLinkedSession('dsh', 'target');
+  assert.deepEqual(copied, ['target']);
+  assert.deepEqual(toasts, [
+    'vkSessionOpenFailed',
+    'vkSessionOpenFailedNoCopy',
+    'vkSessionOpenFailedNoCopy',
+  ]);
+});
+
+test('newer navigation suppresses fallback notices while clipboard writes are pending', async () => {
+  for (const source of ['missing', 't3']) {
+    const { ctx, toasts } = loadSessionNavigation();
+    ctx.openSession = async () => ({ ok: false, viewSeq: ++ctx.mainViewReqSeq });
+    let finishCopy;
+    const copying = new Promise(resolve => {
+      ctx.navigator.clipboard = {
+        writeText: () => new Promise(finish => {
+          finishCopy = finish;
+          resolve();
+        }),
+      };
+    });
+    const waiting = ctx.openLinkedSession(source, 'old');
+    await Promise.race([copying, waiting]);
+    assert.equal(typeof finishCopy, 'function');
+    ctx.mainViewReqSeq++;
+    finishCopy();
+    await waiting;
+    assert.deepEqual(toasts, []);
+  }
 });

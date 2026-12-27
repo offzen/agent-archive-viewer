@@ -532,13 +532,14 @@
   async function openLinkedSession(source, id) {
     const src = (source || 't3').trim().toLowerCase();
     if (!id) return;
-    const navSeq = ++mainViewReqSeq;
     if (!state.sources.some(s => s.id === src)) {
+      const currentViewSeq = mainViewReqSeq;
       const copied = await safeCopySessionId(id);
-      if (navSeq !== mainViewReqSeq) return;
+      if (currentViewSeq !== mainViewReqSeq) return;
       showToast(t(copied ? 'vkSessionSourceMissing' : 'vkSessionSourceMissingNoCopy', { source: src, id }));
       return;
     }
+    const navSeq = ++mainViewReqSeq;
     if (state.activeSource !== '__all__' && state.activeSource !== src) {
       await selectSource(src, { skipList: false });
       if (navSeq !== mainViewReqSeq) return;
