@@ -240,6 +240,17 @@ test('parseSessionLink supports T3 UUID/mcp:launch/delegated-task, DSH schemes, 
     { source: 'dsh', id: 'session-11111111-2222-4333-8444-555555555555' },
   );
 
+  // Exact maximum ID lengths are accepted (256 for T3, 64 hex/hyphen chars for DSH after optional session-)
+  const maxT3 = 'a'.repeat(256);
+  assert.deepEqual(plain(VK.parseSessionLink('t3-thread://v2/env/' + maxT3)), { source: 't3', id: maxT3 });
+  const maxT3Prefixed = 'mcp:launch:' + 'a'.repeat(245);
+  assert.equal(maxT3Prefixed.length, 256);
+  assert.deepEqual(plain(VK.parseSessionLink('t3-thread://v2/env/' + maxT3Prefixed)), { source: 't3', id: maxT3Prefixed });
+  const maxDshPrefixed = 'session-' + 'a'.repeat(64);
+  assert.deepEqual(plain(VK.parseSessionLink('dsh-session://' + maxDshPrefixed)), { source: 'dsh', id: maxDshPrefixed });
+  const maxDshBare = 'a'.repeat(64);
+  assert.deepEqual(plain(VK.parseSessionLink('dsh://session/' + maxDshBare)), { source: 'dsh', id: maxDshBare });
+
   // In-app relative deep links
   assert.deepEqual(
     plain(VK.parseSessionLink('/?src=dsh&sid=session-11111111-2222-4333-8444-555555555555')),
@@ -269,11 +280,23 @@ test('parseSessionLink rejects XSS schemes, traversal, control chars, invalid DS
     't3-thread://v2/env/foo%0abar',
     't3-thread://v2/env/foo%20bar',
     't3-thread://v2/env/' + 'a'.repeat(257),
+    't3-thread://v2/env/mcp:launch:' + 'a'.repeat(246),
+    't3-thread://v2/env/mcp:launch:..',
+    't3-thread://v2/env/mcp:launch:bad%2Fid',
+    't3-thread://v2/env/mcp:launch:bad%5Cid',
+    't3-thread://v2/env/mcp:launch:bad%20id',
+    't3-thread://v2/env/delegated-task:..',
+    't3-thread://v2/env/delegated-task:bad%2Fid',
     't3-thread://v2/env/%E0%A4%A',
     'dsh-session://short',
     'dsh-session://session-not-hex!!',
     'dsh-session://../../etc/passwd',
-    'dsh://session/' + 'a'.repeat(80),
+    'dsh-session://session-' + 'a'.repeat(65),
+    'dsh-session://' + 'a'.repeat(65),
+    'dsh://session/short',
+    'dsh://session/session-not-hex!!',
+    'dsh://session/../../etc/passwd',
+    'dsh://session/' + 'a'.repeat(65),
     '/?src=claude&sid=11111111-2222-4333-8444-555555555555',
     '/?src=dsh&sid=invalid-id',
     'https://evil.example/?src=dsh&sid=session-11111111-2222-4333-8444-555555555555',
