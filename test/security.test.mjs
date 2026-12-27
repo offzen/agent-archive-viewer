@@ -134,10 +134,23 @@ test('ViewerKit: SAFE_URI_REGEXP allows file:// & relative .md while blocking XS
 
   assert.equal(VK.SAFE_URI_REGEXP.test('file:///tmp/demo/docs/PLAN.md'), true);
   assert.equal(VK.SAFE_URI_REGEXP.test('t3-thread://v2/env/11111111-2222-4333-8444-555555555555'), true);
+  assert.equal(VK.SAFE_URI_REGEXP.test('t3-thread://v2/env/mcp:launch:42c9dd95a2b3c4d5'), true);
+  assert.equal(VK.SAFE_URI_REGEXP.test('dsh-session://session-11111111-2222-4333-8444-555555555555'), true);
+  assert.equal(VK.SAFE_URI_REGEXP.test('dsh://session/session-11111111-2222-4333-8444-555555555555'), true);
   assert.equal(VK.SAFE_URI_REGEXP.test('docs/PLAN.md'), true);
   assert.equal(VK.SAFE_URI_REGEXP.test('javascript:alert(1)'), false);
   assert.equal(VK.SAFE_URI_REGEXP.test('data:text/html,<script>alert(1)</script>'), false);
   assert.equal(VK.SAFE_URI_REGEXP.test('vbscript:msgbox(1)'), false);
+
+  assert.equal(typeof VK.parseSessionLink, 'function');
+  assert.deepEqual(
+    VK.parseSessionLink('dsh-session://session-11111111-2222-4333-8444-555555555555'),
+    { source: 'dsh', id: 'session-11111111-2222-4333-8444-555555555555' },
+  );
+  assert.deepEqual(
+    VK.parseSessionLink('t3-thread://v2/env/mcp:launch:42c9dd95a2b3c4d5'),
+    { source: 't3', id: 'mcp:launch:42c9dd95a2b3c4d5' },
+  );
 
   const rel = VK.parseFileHref('../README.md#L12', '/opt/demo/docs');
   assert.equal(rel.path, '/opt/demo/README.md');
