@@ -519,11 +519,21 @@
     workbench.openFile(filePath, { line, split: Boolean(fromSession && state.lastSession) });
   }
 
+  async function safeCopySessionId(id) {
+    if (!id || !navigator?.clipboard?.writeText) return false;
+    try {
+      await navigator.clipboard.writeText(id);
+      return true;
+    } catch {
+      return false;
+    }
+  }
+
   async function openLinkedSession(source, id) {
-    const src = source || 't3';
+    const src = (source || 't3').trim().toLowerCase();
     if (!id) return;
     if (!state.sources.some(s => s.id === src)) {
-      navigator.clipboard?.writeText(id);
+      await safeCopySessionId(id);
       showToast(t('vkSessionSourceMissing', { source: src, id }));
       return;
     }
@@ -531,8 +541,8 @@
       await selectSource(src, { skipList: false });
     }
     const res = await openSession(src, id, { suppressErrorToast: true });
-    if (!res?.ok && !res?.isAuth) {
-      navigator.clipboard?.writeText(id);
+    if (!res?.ok && !res?.isAuth && !res?.stale) {
+      await safeCopySessionId(id);
       showToast(t('vkSessionOpenFailed', { source: src, id, err: res?.error || 'not found' }));
     }
   }
@@ -2261,18 +2271,17 @@
       const r = await apiFetch(`/api/sources/${encodeURIComponent(sourceId)}/sessions/${encodeURIComponent(sid)}`);
       d = await readApiJson(r);
     } catch (err) {
+      if (viewSeq !== mainViewReqSeq) return { ok: false, stale: true };
       const msg = err instanceof Error ? err.message : String(err);
-      if (viewSeq === mainViewReqSeq) {
-        if (
-          state.lastSession &&
-          !state.viewingHelp &&
-          state.selectedId === state.lastSession.id &&
-          (!state.selectedSource || state.selectedSource === state.lastSession.source)
-        ) {
-          renderedSessionViewSeq = viewSeq;
-        }
-        if (!err?.isAuth && !suppressErrorToast) showToast(msg);
+      if (
+        state.lastSession &&
+        !state.viewingHelp &&
+        state.selectedId === state.lastSession.id &&
+        (!state.selectedSource || state.selectedSource === state.lastSession.source)
+      ) {
+        renderedSessionViewSeq = viewSeq;
       }
+      if (!err?.isAuth && !suppressErrorToast) showToast(msg);
       return { ok: false, error: msg, isAuth: Boolean(err?.isAuth) };
     }
     if (viewSeq !== mainViewReqSeq) return { ok: false, stale: true };

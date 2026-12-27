@@ -804,6 +804,22 @@
     return parsed && parsed.source === 't3' ? parsed.id : null;
   }
 
+  function isValidSessionTarget(source, id) {
+    if (source === 't3') return isValidT3SessionId(id);
+    if (source === 'dsh') return Boolean(id && DSH_SESSION_ID_RE.test(id));
+    return false;
+  }
+
+  function safeCopyText(text) {
+    const val = String(text ?? '');
+    if (!val || !navigator?.clipboard?.writeText) return Promise.resolve(false);
+    try {
+      return Promise.resolve(navigator.clipboard.writeText(val)).then(() => true, () => false);
+    } catch {
+      return Promise.resolve(false);
+    }
+  }
+
   function decorateSessionAnchor(a, parsed) {
     a.classList.add('vk-thread-link');
     a.setAttribute('data-vk-thread-id', parsed.id);
@@ -893,12 +909,20 @@
       headings.push({ level, text, id });
     });
 
-    // 3. Classify links
+    // 3. Strip untrusted session routing attrs & classify links
+    tmp.querySelectorAll('[data-vk-thread-id], [data-vk-session-source]').forEach(el => {
+      el.removeAttribute('data-vk-thread-id');
+      el.removeAttribute('data-vk-session-source');
+    });
     tmp.querySelectorAll('a[href]').forEach(a => {
       const href = a.getAttribute('href') || '';
       const sessionLink = parseSessionLink(href);
       if (sessionLink) {
         decorateSessionAnchor(a, sessionLink);
+        return;
+      }
+      if (/^(?:t3-thread|dsh-session|dsh):/i.test(href.trim())) {
+        a.removeAttribute('href');
         return;
       }
       const parsed = parseFileHref(href, baseDir);
@@ -925,8 +949,8 @@
   const BARE_SESSION_HINT_RE = /(?:t3-thread:\/\/v\d+\/|session-[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})/i;
   const BARE_PATH_HINT_RE = /(?:file:\/\/|\/(?:root|opt|data|etc|srv|home|Users|Volumes|private|var\/www|usr\/local\/bin)\/)/;
   const BARE_PREFIX_SRC = /(?:^|[\s(`"'\[：:（(「『【、，。;])/.source;
-  const BARE_T3_SRC = BARE_PREFIX_SRC + /(t3-thread:\/\/v\d+\/[^/\s<>)"'\]、，。；：]+\/[^\s<>)"'\]、，。；：]+)/.source;
-  const BARE_DSH_SRC = BARE_PREFIX_SRC + /(session-[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})(?![0-9a-fA-F-])/.source;
+  const BARE_T3_SRC = BARE_PREFIX_SRC + /([tT]3-[tT][hH][rR][eE][aA][dD]:\/\/[vV]\d+\/[^/\s<>)"'\]、，。；：]+\/[^\s<>)"'\]、，。；：]+)/.source;
+  const BARE_DSH_SRC = BARE_PREFIX_SRC + /(session-[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})(?=$|[\s)\]}"'.,;!?：:；、，。])/.source;
   const BARE_PATH_BODY_SRC = /((?:file:\/\/)?\/(?:root|opt|data|etc|srv|home|Users|Volumes|private|var\/www|usr\/local\/bin)\/[A-Za-z0-9._/@+-]+(?::\d+(?::\d+)?)?(?:#L\d+(?:-L?\d+)?)?)/.source;
   const BARE_PATH_RE = new RegExp(BARE_PREFIX_SRC + BARE_PATH_BODY_SRC, 'g');
   const BARE_REPO_REF_SRC = BARE_PREFIX_SRC + /([\w.-]+\/[\w.-]+:[\w.@+-]+(?:\/[\w.@+-]+)*)/.source;
@@ -1099,13 +1123,12 @@
       if (threadLink) {
         ev.preventDefault();
         const tid = threadLink.getAttribute('data-vk-thread-id');
-        const source = threadLink.getAttribute('data-vk-session-source') || 't3';
-        if (tid) {
+        const source = (threadLink.getAttribute('data-vk-session-source') || 't3').trim().toLowerCase();
+        if (tid && isValidSessionTarget(source, tid)) {
           if (typeof opts.onOpenThread === 'function') {
             opts.onOpenThread(tid, source);
           } else {
-            navigator.clipboard?.writeText(tid);
-            onToast?.(vt('vkCopiedThread', { id: tid }));
+            safeCopyText(tid).then(() => onToast?.(vt('vkCopiedThread', { id: tid })));
           }
         }
         return;

@@ -334,7 +334,7 @@ test('renderMarkdownHtml allows data-vk-session-source in DOMPurify and linkifie
   assert.match(res.html, /<pre>t3-thread:\/\/v2\/env\/11111111-2222-4333-8444-555555555555<\/pre>/);
 });
 
-test('bindContainerInteractions routes session links with (id, source) and falls back to clipboard copy', () => {
+test('bindContainerInteractions routes session links with (id, source) and falls back to clipboard copy', async () => {
   const clipboardWrites = [];
   const { VK, document } = loadViewerKit({ clipboardWrites });
   const container = document.createElement('div');
@@ -363,8 +363,56 @@ test('bindContainerInteractions routes session links with (id, source) and falls
   const toasts = [];
   VK.bindContainerInteractions(container2, null, msg => toasts.push(msg), {});
   container2.dispatchClick(link2);
+  await new Promise(r => setImmediate(r));
   assert.deepEqual(clipboardWrites, ['mcp:launch:deadbeef1234']);
   assert.equal(toasts.length, 1);
+
+  // Forged source or invalid ID at click boundary must be ignored
+  const forged = document.createElement('a');
+  forged.classList.add('vk-thread-link');
+  forged.setAttribute('data-vk-thread-id', '../../etc/passwd');
+  forged.setAttribute('data-vk-session-source', 'evil');
+  container.appendChild(forged);
+  container.dispatchClick(forged);
+  assert.deepEqual(calls, [{ id: 'session-11111111-2222-4333-8444-555555555555', source: 'dsh' }]);
+
+  // Legacy link without data-vk-session-source defaults to t3
+  const legacy = document.createElement('a');
+  legacy.classList.add('vk-thread-link');
+  legacy.setAttribute('data-vk-thread-id', '11111111-2222-4333-8444-555555555555');
+  container.appendChild(legacy);
+  container.dispatchClick(legacy);
+  assert.deepEqual(calls, [
+    { id: 'session-11111111-2222-4333-8444-555555555555', source: 'dsh' },
+    { id: '11111111-2222-4333-8444-555555555555', source: 't3' },
+  ]);
+});
+
+test('bare linkifier handles mixed-case T3 links, absolute paths, and avoids consuming DSH UUID prefixes of owner/repo:path', () => {
+  const { VK, document, MiniElement, MiniNode } = loadViewerKit({ sanitize: html => html });
+  const origCreate = document.createElement.bind(document);
+  document.createElement = tag => {
+    const el = origCreate(tag);
+    if (tag === 'div') {
+      Object.defineProperty(el, 'innerHTML', {
+        get() { return MiniElement.prototype.__lookupGetter__('innerHTML').call(this); },
+        set(val) {
+          this.childNodes = [];
+          const p = origCreate('p');
+          p.appendChild(new MiniNode(3, val));
+          this.appendChild(p);
+        },
+      });
+    }
+    return el;
+  };
+
+  const mixed = 'Check T3-THREAD://V2/env/mcp:launch:AbC123 and /opt/demo/app.js and session-11111111-2222-4333-8444-555555555555/repo:docs/PLAN.md';
+  const res = VK.renderMarkdownHtml(mixed, { repositoryRefs: true });
+  assert.match(res.html, /data-vk-session-source="t3"[^>]*>T3-THREAD:\/\/V2\/env\/mcp:launch:AbC123</);
+  assert.match(res.html, /data-vk-path="\/opt\/demo\/app\.js"/);
+  assert.match(res.html, /data-vk-ref="session-11111111-2222-4333-8444-555555555555\/repo:docs\/PLAN\.md"/);
+  assert.doesNotMatch(res.html, /data-vk-session-source="dsh"/);
 });
 
 test('app.js generalizes session link routing to openLinkedSession and preserves __all__ view and fallback copy', () => {
@@ -372,6 +420,7 @@ test('app.js generalizes session link routing to openLinkedSession and preserves
   assert.match(APP_SRC, /state\.activeSource\s*!==\s*'__all__'\s*&&\s*state\.activeSource\s*!==\s*(?:source|src)/);
   assert.match(APP_SRC, /onOpenThread:\s*\(tid,\s*source(?:\s*=\s*'t3')?\)\s*=>\s*openLinkedSession\(source,\s*tid\)/);
   assert.match(APP_SRC, /openLinkedSession\('t3',\s*d\.parentThreadId\)/);
+  assert.match(APP_SRC, /!res\?\.ok\s*&&\s*!res\?\.isAuth\s*&&\s*!res\?\.stale/);
   assert.match(APP_SRC, /vkSessionSourceMissing/);
   assert.match(APP_SRC, /vkSessionOpenFailed/);
   assert.match(I18N_SRC, /vkSessionSourceMissing:/);
