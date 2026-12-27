@@ -29,8 +29,11 @@
     vkServicePathTitle: 'System/non-allowlisted path: {path} — click to copy path',
     vkOpenThreadTitle: 'Open session {id} in Archive Viewer',
     vkCopiedThread: 'Copied Thread ID: {id}',
+    vkCopyThreadFailed: 'Clipboard unavailable; Thread ID: {id}',
     vkSessionSourceMissing: 'Source {source} is not configured; copied ID: {id}',
+    vkSessionSourceMissingNoCopy: 'Source {source} is not configured; copy ID manually: {id}',
     vkSessionOpenFailed: 'Failed to open {source} session ({err}); copied ID: {id}',
+    vkSessionOpenFailedNoCopy: 'Failed to open {source} session ({err}); copy ID manually: {id}',
     vkCopiedServicePath: 'System/non-allowlisted path copied: {path}',
     vkLines: '{n} lines',
     vkTruncated: 'Truncated (>2 MB)',
@@ -1128,7 +1131,7 @@
           if (typeof opts.onOpenThread === 'function') {
             opts.onOpenThread(tid, source);
           } else {
-            safeCopyText(tid).then(() => onToast?.(vt('vkCopiedThread', { id: tid })));
+            safeCopyText(tid).then(copied => onToast?.(vt(copied ? 'vkCopiedThread' : 'vkCopyThreadFailed', { id: tid })));
           }
         }
         return;

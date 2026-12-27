@@ -367,13 +367,21 @@ test('bindContainerInteractions routes session links with (id, source) and falls
   assert.deepEqual(clipboardWrites, ['mcp:launch:deadbeef1234']);
   assert.equal(toasts.length, 1);
 
-  // Forged source or invalid ID at click boundary must be ignored
-  const forged = document.createElement('a');
-  forged.classList.add('vk-thread-link');
-  forged.setAttribute('data-vk-thread-id', '../../etc/passwd');
-  forged.setAttribute('data-vk-session-source', 'evil');
-  container.appendChild(forged);
-  container.dispatchClick(forged);
+  // Forged source or invalid ID at click boundary must be ignored (test separately)
+  const forgedSrc = document.createElement('a');
+  forgedSrc.classList.add('vk-thread-link');
+  forgedSrc.setAttribute('data-vk-thread-id', '11111111-2222-4333-8444-555555555555');
+  forgedSrc.setAttribute('data-vk-session-source', 'evil');
+  container.appendChild(forgedSrc);
+  container.dispatchClick(forgedSrc);
+  assert.deepEqual(calls, [{ id: 'session-11111111-2222-4333-8444-555555555555', source: 'dsh' }]);
+
+  const forgedId = document.createElement('a');
+  forgedId.classList.add('vk-thread-link');
+  forgedId.setAttribute('data-vk-thread-id', '../../etc/passwd');
+  forgedId.setAttribute('data-vk-session-source', 't3');
+  container.appendChild(forgedId);
+  container.dispatchClick(forgedId);
   assert.deepEqual(calls, [{ id: 'session-11111111-2222-4333-8444-555555555555', source: 'dsh' }]);
 
   // Legacy link without data-vk-session-source defaults to t3
@@ -420,7 +428,11 @@ test('app.js generalizes session link routing to openLinkedSession and preserves
   assert.match(APP_SRC, /state\.activeSource\s*!==\s*'__all__'\s*&&\s*state\.activeSource\s*!==\s*(?:source|src)/);
   assert.match(APP_SRC, /onOpenThread:\s*\(tid,\s*source(?:\s*=\s*'t3')?\)\s*=>\s*openLinkedSession\(source,\s*tid\)/);
   assert.match(APP_SRC, /openLinkedSession\('t3',\s*d\.parentThreadId\)/);
+  assert.match(APP_SRC, /const navSeq\s*=\s*\+\+mainViewReqSeq;/);
+  assert.match(APP_SRC, /if\s*\(navSeq\s*!==\s*mainViewReqSeq\)\s*return;/);
   assert.match(APP_SRC, /!res\?\.ok\s*&&\s*!res\?\.isAuth\s*&&\s*!res\?\.stale/);
+  assert.match(APP_SRC, /vkSessionSourceMissingNoCopy/);
+  assert.match(APP_SRC, /vkSessionOpenFailedNoCopy/);
   assert.match(APP_SRC, /vkSessionSourceMissing/);
   assert.match(APP_SRC, /vkSessionOpenFailed/);
   assert.match(I18N_SRC, /vkSessionSourceMissing:/);

@@ -532,18 +532,22 @@
   async function openLinkedSession(source, id) {
     const src = (source || 't3').trim().toLowerCase();
     if (!id) return;
+    const navSeq = ++mainViewReqSeq;
     if (!state.sources.some(s => s.id === src)) {
-      await safeCopySessionId(id);
-      showToast(t('vkSessionSourceMissing', { source: src, id }));
+      const copied = await safeCopySessionId(id);
+      if (navSeq !== mainViewReqSeq) return;
+      showToast(t(copied ? 'vkSessionSourceMissing' : 'vkSessionSourceMissingNoCopy', { source: src, id }));
       return;
     }
     if (state.activeSource !== '__all__' && state.activeSource !== src) {
       await selectSource(src, { skipList: false });
+      if (navSeq !== mainViewReqSeq) return;
     }
     const res = await openSession(src, id, { suppressErrorToast: true });
-    if (!res?.ok && !res?.isAuth && !res?.stale) {
-      await safeCopySessionId(id);
-      showToast(t('vkSessionOpenFailed', { source: src, id, err: res?.error || 'not found' }));
+    if (!res?.ok && !res?.isAuth && !res?.stale && res?.viewSeq === mainViewReqSeq) {
+      const copied = await safeCopySessionId(id);
+      if (res?.viewSeq !== mainViewReqSeq) return;
+      showToast(t(copied ? 'vkSessionOpenFailed' : 'vkSessionOpenFailedNoCopy', { source: src, id, err: res?.error || 'not found' }));
     }
   }
 
@@ -2282,9 +2286,9 @@
         renderedSessionViewSeq = viewSeq;
       }
       if (!err?.isAuth && !suppressErrorToast) showToast(msg);
-      return { ok: false, error: msg, isAuth: Boolean(err?.isAuth) };
+      return { ok: false, error: msg, isAuth: Boolean(err?.isAuth), viewSeq };
     }
-    if (viewSeq !== mainViewReqSeq) return { ok: false, stale: true };
+    if (viewSeq !== mainViewReqSeq) return { ok: false, stale: true, viewSeq };
 
     const trackedTask = state.activeTasksMap?.get(`${sourceId}:${sid}`);
     if (trackedTask) {
@@ -2508,7 +2512,7 @@
     box.scrollTop = preserveScroll ? prevScrollTop : 0;
     syncActiveTicker();
     if (state.showInFind && $('inFindInp').value.trim()) runInSessionFind();
-    return { ok: true };
+    return { ok: true, viewSeq };
   }
 
   /* ---------------- Quick File Opener (Ctrl+K / Ctrl+P) & Shortcuts Modal ---------------- */
