@@ -4,9 +4,10 @@ import fs from 'node:fs';
 import path from 'node:path';
 import os from 'node:os';
 import { createArchiveViewerServer } from '../lib/server.mjs';
+import { resolveCanonicalPath } from '../lib/core/fs-browser.mjs';
 
 test('workspace filter joins sources by full path before paging, including indexed search', async t => {
-  const dir = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'workspace-')));
+  const dir = resolveCanonicalPath(fs.mkdtempSync(path.join(os.tmpdir(), 'workspace-')));
   const codexDir = path.join(dir, 'codex');
   fs.mkdirSync(codexDir);
   const mdDirs = ['one', 'two'].map((name, i) => {

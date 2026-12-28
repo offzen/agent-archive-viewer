@@ -3,11 +3,11 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
 import os from 'node:os';
-import { buildAuthorizationRoots } from '../lib/core/fs-browser.mjs';
+import { buildAuthorizationRoots, resolveCanonicalPath } from '../lib/core/fs-browser.mjs';
 import { createCodexAdapter } from '../lib/sources/claude-codex-adapter.mjs';
 
 function fixture(t) {
-  const dir = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'reuse-')));
+  const dir = resolveCanonicalPath(fs.mkdtempSync(path.join(os.tmpdir(), 'reuse-')));
   t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
   return dir;
 }
