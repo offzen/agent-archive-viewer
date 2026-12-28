@@ -7,7 +7,7 @@ import { buildAuthorizationRoots } from '../lib/core/fs-browser.mjs';
 import { createCodexAdapter } from '../lib/sources/claude-codex-adapter.mjs';
 
 function fixture(t) {
-  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'reuse-'));
+  const dir = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'reuse-')));
   t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
   return dir;
 }
